@@ -116,9 +116,9 @@ Percent-encoding in `src` (`my%20photo.png`) is decoded for you. `Kind` is one o
 
 `use` is `"navigate"` (the default) for links the user follows, or `"embed"` for resources the document loads by itself, such as images. Embeds that leave the archive are `unresolved` unless the host allows outside resources (spec §9.6).
 
-## Spec 1.2.0 behaviour
+## Spec 1.2 behaviour
 
-Version 2.0.0 implements MDZip spec [1.2.0](https://github.com/mdzip-project/mdzip-spec/releases/tag/v1.2.0) and runs its shared fixtures (`tests/mdzip-core.Tests/Fixtures`, synced with `mdzip-spec/tools/sync-fixtures.mjs --ref v1.2.1`). Things to know when upgrading from 1.x:
+Version 2.2.0 implements MDZip spec [1.2.2](https://github.com/mdzip-project/mdzip-spec/releases/tag/v1.2.2) (2.0.0 implemented 1.2.0; the format is the same) and runs its shared fixtures (`tests/mdzip-core.Tests/Fixtures`, synced with `mdzip-spec/tools/sync-fixtures.mjs --ref v1.2.2`). Things to know when upgrading from 1.x:
 
 - **Paths are case-sensitive** after Unicode NFC normalization (§5.4.1): `Index.md` no longer finds `index.md`. `MdzArchive.FindCaseOnlyMatch` suggests the near match after a failed lookup.
 - **Every read checks the container first**: encrypted entries (`ERR_ZIP_ENCRYPTED`), compression methods other than stored/DEFLATE (`ERR_ZIP_INVALID`), two entries equal after NFC (`ERR_DUPLICATE_PATH`) and a file that is also a directory (`ERR_PATH_CONFLICT`) throw.
@@ -127,9 +127,10 @@ Version 2.0.0 implements MDZip spec [1.2.0](https://github.com/mdzip-project/mdz
 - **Symbolic link entries** are skipped and never followed: they're not listed, can't be read or extracted, are listed by `ListSpecialFiles` and reported by `Validate`. Mutations keep them unless `dropSpecialFiles: true`.
 - **Entry point** (§5.5): `manifest.entryPoint` (invalid → `ERR_ENTRYPOINT_INVALID`, missing file → `ERR_ENTRYPOINT_MISSING`, never a fallback); else root `index.md`; else the single root Markdown file once support files (README, AGENTS, LICENSE, CHANGELOG, CONTRIBUTING) are set aside. `ResolveEntryPoint` returns null when there is none; `ResolveEntryPointStrict` says why.
 - **Manifests** (§6.4): an invalid critical field (`spec`, `spec.version`, `mode`, `entryPoint`) is an error; an invalid descriptive field is ignored — left out of `ReadManifest` and reported as a `Validate` warning. `null` counts as a wrong type.
-- **Producers always write `manifest.json`** with `spec.version` `1.2.0`, `entryPoint` and `mode`. Edits (`AddFile`, `RemoveFile`, `UpdateFiles`, `UpdateManifest`) keep every existing manifest field, nested unknown ones included, add a manifest to an archive without one, and throw `ERR_ENTRYPOINT_CHANGED` if a change would move the entry point.
+- **Producers always write `manifest.json`** with `spec.version` `1.2.2`, `entryPoint` and `mode`. Edits (`AddFile`, `RemoveFile`, `UpdateFiles`, `UpdateManifest`) keep every existing manifest field, nested unknown ones included, add a manifest to an archive without one, and throw `ERR_ENTRYPOINT_CHANGED` if a change would move the entry point.
 - **Line endings**: only Markdown files and `manifest.json` are normalized to LF when written (§12.2).
 - **Errors** are `InvalidOperationException`s whose message starts with the spec code; `MdzSpec.ErrorCode(ex)` reads it.
+- **File type** (§10): send or label `.mdz` files as `MdzSpec.MimeType` (`application/vnd.mdzip+zip`), and check incoming types with `MdzSpec.IsMimeType`, which also accepts the older `application/vnd.mdzip`. On Apple platforms the type identifier is `MdzSpec.AppleTypeIdentifier` (`org.mdzip.mdz`).
 - The rules are public too: `MdzSpec` (paths, entry point, manifest checks) and `MdzLinks.ResolveLink` (links inside, out of and into archives, §9.3–9.6).
 
 ## Development

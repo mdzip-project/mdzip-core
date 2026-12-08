@@ -15,7 +15,7 @@ public sealed record MdzProblem(string Code, string Message)
 }
 
 /// <summary>
-/// MDZip spec 1.2.0 rules that don't need a ZIP: path validation and matching (§5.4, §5.4.1),
+/// MDZip spec 1.2.2 rules that don't need a ZIP: path validation and matching (§5.4, §5.4.1),
 /// entry point resolution (§5.5) and manifest validation (§6.4). Ported from, and kept in step
 /// with, <c>@mdzip/core-js</c> (<c>src/spec.ts</c>) and <c>mdzip-core-python</c>.
 /// </summary>
@@ -26,10 +26,41 @@ public sealed record MdzProblem(string Code, string Message)
 public static class MdzSpec
 {
     /// <summary>The MDZip specification version this library implements and writes.</summary>
-    public const string SpecVersion = "1.2.0";
+    public const string SpecVersion = "1.2.2";
 
     /// <summary>The <c>spec.name</c> this library writes.</summary>
     public const string SpecName = "mdzip-spec";
+
+    /// <summary>The file extension for MDZip archives, without the dot (§10).</summary>
+    public const string FileExtension = "mdz";
+
+    /// <summary>
+    /// The MIME type to send or label <c>.mdz</c> files with (§10): <c>application/vnd.mdzip+zip</c>.
+    /// Use <see cref="IsMimeType"/> to recognise an incoming type, which may be an alias.
+    /// </summary>
+    public const string MimeType = "application/vnd.mdzip+zip";
+
+    /// <summary>Other names for the MIME type that consumers accept (§10): <c>application/vnd.mdzip</c>, the name before spec 1.2.2.</summary>
+    public static readonly IReadOnlyList<string> MimeTypeAliases = ["application/vnd.mdzip"];
+
+    /// <summary>The Apple Uniform Type Identifier for MDZip archives (§10, §16.7).</summary>
+    public const string AppleTypeIdentifier = "org.mdzip.mdz";
+
+    /// <summary>
+    /// Whether a media type names an MDZip archive (§10): <see cref="MimeType"/> or one of
+    /// <see cref="MimeTypeAliases"/>, in any letter case, with or without parameters such as
+    /// <c>; charset=binary</c>. <c>application/zip</c> is not enough on its own.
+    /// </summary>
+    public static bool IsMimeType(string? mediaType)
+    {
+        if (mediaType is null) return false;
+        var semicolon = mediaType.IndexOf(';');
+        var essence = AsciiLower((semicolon < 0 ? mediaType : mediaType[..semicolon]).Trim());
+        if (essence == MimeType) return true;
+        foreach (var alias in MimeTypeAliases)
+            if (essence == alias) return true;
+        return false;
+    }
 
     /// <summary>The highest <c>spec.version</c> major this library reads (§11.2).</summary>
     public const int SupportedMajorVersion = 1;

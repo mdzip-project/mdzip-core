@@ -389,7 +389,7 @@ public class Spec12FixtureTests
         {
             MdzArchive.CreateFromFiles(output, [("notes.md", TempFile("# Notes\n")), ("AGENTS.md", TempFile("# Agents\n"))]);
             var manifest = JsonNode.Parse(MdzArchive.ReadText(output, "manifest.json"))!.AsObject();
-            Assert.Equal("1.2.0", manifest["spec"]!["version"]!.GetValue<string>());
+            Assert.Equal("1.2.2", manifest["spec"]!["version"]!.GetValue<string>());
             Assert.Equal("notes.md", manifest["entryPoint"]!.GetValue<string>());
             Assert.Equal("document", manifest["mode"]!.GetValue<string>());
             Assert.DoesNotContain(manifest, p => p.Value is null);

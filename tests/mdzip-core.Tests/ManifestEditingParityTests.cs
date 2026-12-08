@@ -23,7 +23,7 @@ public class ManifestEditingParityTests
         Assert.Equal("Author", manifest.Author?.Name);
         Assert.Single(manifest.Authors!);
         Assert.Equal("mdzip-spec", manifest.Spec?.Name);
-        Assert.Equal("1.2.0", manifest.Spec?.Version);
+        Assert.Equal("1.2.2", manifest.Spec?.Version);
         Assert.False(string.IsNullOrWhiteSpace(manifest.Created));
         Assert.False(string.IsNullOrWhiteSpace(manifest.Modified));
     }

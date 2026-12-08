@@ -1,5 +1,23 @@
 # Changelog
 
+## [2.2.0] - 2026-12-07
+
+Follows MDZip spec [1.2.2](https://github.com/mdzip-project/mdzip-spec/releases/tag/v1.2.2), which
+renames the MIME type to `application/vnd.mdzip+zip`, with `application/vnd.mdzip` as an alias.
+The format is unchanged, so archives are the same as before.
+
+### Added
+- The format's names on `MdzSpec` (spec §10): `FileExtension` (`mdz`), `MimeType`
+  (`application/vnd.mdzip+zip`), `MimeTypeAliases` (`application/vnd.mdzip`, the name before
+  spec 1.2.2) and `AppleTypeIdentifier` (`org.mdzip.mdz`).
+- `MdzSpec.IsMimeType(mediaType)`: whether a media type names an MDZip archive. It accepts
+  either name, in any letter case, with or without parameters such as `; charset=binary`.
+
+### Changed
+- `MdzSpec.SpecVersion` is `1.2.2`, so archives the library creates or edits record
+  `spec.version` `1.2.2`.
+- Spec fixtures synced to `v1.2.2` (the files are unchanged from `v1.2.1`).
+
 ## [2.1.0] - 2026-10-26
 
 ### Added

@@ -1,7 +1,7 @@
 {
   "source": "https://github.com/mdzip-project/mdzip-spec",
-  "ref": "v1.2.1",
-  "commit": "24cce5cfd54ec63b00de54e9e40cdf5352915c02",
+  "ref": "v1.2.2",
+  "commit": "0501ef2300fffa0f28d20d499ef4b5a410368508",
   "note": "Copied by mdzip-spec tools/sync-fixtures.mjs. Do not edit these files by hand; add implementation-specific cases in separate files.",
   "files": {
     "archive-cases.json": "41d9eb9aa6b83df1e3e6cd238645be84a339385595ab185b9036ca284576a4f0",
