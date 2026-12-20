@@ -1720,18 +1720,35 @@ public static class MdzArchive
             or "webm" or "mp4" or "mp3" or "wav" or "ogg";
     }
 
+    // ASCII punctuation: the characters CommonMark lets a backslash escape.
+    private const string MarkdownEscapable = @"[!-/:-@\[-`{-~]";
+
+    // A markdown image: ![alt](destination "optional title").
+    // The destination is either <...> (any characters but <, > and line breaks) or bare: no
+    // spaces or control characters, with brackets either balanced, as in photo (1).png, or
+    // backslash-escaped, as in photo \(1.png (CommonMark §6.3). The balancing group `depth`
+    // counts open brackets; an unmatched ")" ends the destination.
+    private static readonly Regex MarkdownImagePattern = new(
+        @"!\[[^\]]*\]\(\s*"
+        + @"(?:<(?<angle>(?:\\" + MarkdownEscapable + @"|[^<>\n\\]|\\)*)>"
+        + @"|(?<bare>(?:\\" + MarkdownEscapable + @"|\\(?!" + MarkdownEscapable + @")|[^\s\p{Cc}()\\]|\((?<depth>)|\)(?<-depth>))+(?(depth)(?!))))"
+        + @"(?:\s+(?:""(?:\\.|[^""\\])*""|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\)))?"
+        + @"\s*\)",
+        RegexOptions.CultureInvariant);
+
+    private static readonly Regex MarkdownEscapePattern = new(
+        @"\\(" + MarkdownEscapable + ")",
+        RegexOptions.CultureInvariant);
+
     private static IReadOnlyList<string> ExtractMarkdownImageReferences(string markdown)
     {
         var references = new List<string>();
-        foreach (Match match in Regex.Matches(
-            markdown,
-            @"!\[[^\]]*\]\(\s*(?<target><[^>]+>|[^)\s]+)(?:\s+""[^""]*"")?\s*\)",
-            RegexOptions.CultureInvariant))
+        foreach (Match match in MarkdownImagePattern.Matches(markdown))
         {
-            var target = match.Groups["target"].Value.Trim();
-            if (target.StartsWith("<", StringComparison.Ordinal) && target.EndsWith(">", StringComparison.Ordinal))
-                target = target[1..^1].Trim();
-            references.Add(target);
+            var raw = match.Groups["angle"].Success ? match.Groups["angle"].Value : match.Groups["bare"].Value;
+            var target = MarkdownEscapePattern.Replace(raw, "$1").Trim();
+            if (target.Length > 0)
+                references.Add(target);
         }
 
         // Raw HTML <img src> tags aren't part of the markdown image syntax above,

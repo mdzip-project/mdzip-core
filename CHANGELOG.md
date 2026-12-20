@@ -1,5 +1,15 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+- `FindOrphanedAssets` (and `OpenWorkspace`'s orphaned-asset analysis) now reads image links whose
+  path contains brackets, such as `![Plan](assets/bed%20layout%20(1).png)`. It used to stop at
+  the first `)`, so it reported the picture as not found and counted the real file as orphaned.
+  Bare link destinations now follow CommonMark: balanced brackets and backslash-escaped ones
+  (`\(`, `\)`) are part of the path. Titles in single quotes or brackets are also accepted
+  alongside double-quoted ones.
+
 ## [2.2.0] - 2026-12-07
 
 Follows MDZip spec [1.2.2](https://github.com/mdzip-project/mdzip-spec/releases/tag/v1.2.2), which

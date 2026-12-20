@@ -126,4 +126,85 @@ public class AssetParityTests
             File.Delete(archivePath);
         }
     }
+
+    [Theory]
+    [InlineData("![Bed layout](assets/bed%20layout%20(1).png)", "assets/bed layout (1).png")]
+    [InlineData("![Photo](assets/photo (1).png)", null)] // a space ends a bare destination
+    [InlineData("![Nested](assets/a(b(c)d)e.png)", "assets/a(b(c)d)e.png")]
+    [InlineData(@"![Escaped](assets/half\).png)", "assets/half).png")]
+    [InlineData(@"![Escaped open](assets/half\(.png)", "assets/half(.png")]
+    [InlineData("![Titled](assets/photo%20(2).png \"A title\")", "assets/photo (2).png")]
+    [InlineData("![Single](assets/photo%20(2).png 'A title')", "assets/photo (2).png")]
+    [InlineData("![Paren title](assets/photo%20(2).png (A title))", "assets/photo (2).png")]
+    [InlineData("![Angle](<assets/photo (3).png> \"A title\")", "assets/photo (3).png")]
+    [InlineData("Text ![Inline](assets/x(1).png), more (text).", "assets/x(1).png")]
+    public void FindOrphanedAssets_AcceptsBracketsInImageDestinations(string markdown, string? expected)
+    {
+        var archivePath = TestFixtureHelper.CreateTempArchive(new Dictionary<string, string>
+        {
+            ["index.md"] = markdown,
+            ["assets/bed layout (1).png"] = "a",
+            ["assets/a(b(c)d)e.png"] = "b",
+            ["assets/half).png"] = "c",
+            ["assets/half(.png"] = "d",
+            ["assets/photo (2).png"] = "e",
+            ["assets/photo (3).png"] = "f",
+            ["assets/x(1).png"] = "g",
+            ["manifest.json"] = """
+            {
+              "entryPoint": "index.md"
+            }
+            """
+        });
+
+        try
+        {
+            var result = MdzArchive.FindOrphanedAssets(archivePath);
+
+            if (expected is null)
+            {
+                Assert.Empty(result.ReferencedAssetPaths);
+            }
+            else
+            {
+                Assert.Equal([expected], result.ReferencedAssetPaths);
+                Assert.DoesNotContain(expected, result.OrphanedAssetPaths);
+            }
+
+            Assert.Empty(result.UnresolvedReferences);
+        }
+        finally
+        {
+            File.Delete(archivePath);
+        }
+    }
+
+    [Fact]
+    public void FindOrphanedAssets_UnbalancedBracketEndsTheDestination()
+    {
+        var archivePath = TestFixtureHelper.CreateTempArchive(new Dictionary<string, string>
+        {
+            ["index.md"] = "![Two](assets/one.png)![Three](assets/two.png))",
+            ["assets/one.png"] = "one",
+            ["assets/two.png"] = "two",
+            ["manifest.json"] = """
+            {
+              "entryPoint": "index.md"
+            }
+            """
+        });
+
+        try
+        {
+            var result = MdzArchive.FindOrphanedAssets(archivePath);
+
+            Assert.Equal(["assets/one.png", "assets/two.png"], result.ReferencedAssetPaths.Order());
+            Assert.Empty(result.OrphanedAssetPaths);
+            Assert.Empty(result.UnresolvedReferences);
+        }
+        finally
+        {
+            File.Delete(archivePath);
+        }
+    }
 }
