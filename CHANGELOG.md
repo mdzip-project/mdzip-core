@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [2.2.1] - 2026-12-20
+
 ### Fixed
 - `FindOrphanedAssets` (and `OpenWorkspace`'s orphaned-asset analysis) now reads image links whose
   path contains brackets, such as `![Plan](assets/bed%20layout%20(1).png)`. It used to stop at
