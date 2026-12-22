@@ -3,15 +3,18 @@
 ## [Unreleased]
 
 ### Added
-- `MdzArchive.FindImageReferences(markdown)`: the images a Markdown document shows, as
-  `MdzImageReference` records in source order, each with its `Kind` (`Markdown`, `Html` or `ReferenceDefinition`), its
-  `Target` and the target's position as written (`TargetStart`, `TargetLength`), so a caller can
-  rewrite targets in place. It's the scanner `FindOrphanedAssets` uses. A reference-style image
-  (`![alt][id]`, `![alt][]` or `![alt]`) is returned as the link reference definition it uses
-  (`[id]: path "title"`), with `Kind` `ReferenceDefinition` and the span of the definition's
-  destination, once per definition. Definitions follow CommonMark: labels match
+- `MdzArchive.FindReferences(markdown)`: the images a Markdown document shows and the links it
+  makes, as `MdzReference` records in source order. Each has its `Kind` (`Markdown`, `Html` or
+  `ReferenceDefinition`), `IsImage`, its `Target` and the target's position as written
+  (`TargetStart`, `TargetLength`), so a caller can rewrite targets in place. It reads Markdown
+  images and links (`![alt](path)`, `[text](path)`, including `[![badge](b.svg)](url)`), HTML
+  `<img src>` and `<a href>`, and reference-style images and links (`![alt][id]`, `[text][id]`,
+  and the `[]` and shortcut forms), which are returned as the link reference definition they use
+  (`[id]: path "title"`) with the span of its destination, once per definition. A definition is
+  an image when at least one image uses it. Definitions follow CommonMark: labels match
   case-insensitively, the first definition wins, a definition can't interrupt a paragraph, and
-  footnotes (`[^1]:`) are skipped.
+  footnotes (`[^1]:`) are skipped. Autolinks and bare URLs aren't returned. `FindOrphanedAssets`
+  and `Validate` use the images only, so a link to an image file doesn't count as using it.
 - `FindOrphanedAssets` and `Validate` count reference-style images, so an image used only through
   a reference definition is no longer reported as orphaned, and a missing one is reported. Core-js
   doesn't read reference-style images yet.
