@@ -28,9 +28,85 @@ public sealed class ValidationResult
 /// <summary>
 /// Core logic for reading, writing, and validating .mdz archives.
 /// </summary>
-public static class MdzArchive
+/// <remarks>
+/// <para>Every operation is available as a static method that takes the archive's path
+/// (<c>MdzArchive.ReadText("guide.mdz", entry)</c>), which opens the archive, does the one thing and
+/// closes it.</para>
+/// <para>To read an archive more than once, or one that is in memory, open it once with
+/// <see cref="Open(string)"/>, <see cref="Open(byte[])"/> or <see cref="Open(Stream, bool)"/> and call
+/// the instance methods (<c>archive.ReadText(entry)</c>). Opening applies the same checks and
+/// resource limits as every static call. An open archive is read-only and not thread-safe; dispose it
+/// when done. Methods that change an archive (<see cref="UpdateFiles"/>, <see cref="MoveFile"/> and
+/// so on) rewrite the file on disk, so they stay static and take its path; on Windows, close an open
+/// archive on the same file before changing it.</para>
+/// </remarks>
+public sealed class MdzArchive : IDisposable
 {
     private const string ManifestFileName = "manifest.json";
+
+    // -------------------------------------------------------------------------
+    // Open once (mdzip-core#11)
+    // -------------------------------------------------------------------------
+
+    private readonly ZipArchive _zip;
+    private bool _disposed;
+
+    private MdzArchive(ZipArchive zip) => _zip = zip;
+
+    private ZipArchive Zip => _disposed ? throw new ObjectDisposedException(nameof(MdzArchive)) : _zip;
+
+    /// <summary>Opens an archive file once, for several reads. Dispose it when done.</summary>
+    /// <param name="archivePath">The archive file. It stays open, for reading, until the archive is disposed.</param>
+    /// <exception cref="FileNotFoundException">The file doesn't exist.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// Not a readable MDZip container: <c>ERR_ZIP_INVALID</c>, <c>ERR_ZIP_ENCRYPTED</c>,
+    /// <c>ERR_DUPLICATE_PATH</c>, <c>ERR_PATH_CONFLICT</c> or <c>ERR_LIMIT_EXCEEDED</c>.
+    /// </exception>
+    public static MdzArchive Open(string archivePath) => new(OpenChecked(archivePath));
+
+    /// <summary>Opens an archive held in memory. The bytes aren't copied, so don't change them while it's open.</summary>
+    /// <inheritdoc cref="Open(string)" path="/exception"/>
+    public static MdzArchive Open(byte[] bytes)
+    {
+        ArgumentNullException.ThrowIfNull(bytes);
+        return new(OpenChecked(new MemoryStream(bytes, writable: false), leaveOpen: false));
+    }
+
+    /// <summary>
+    /// Opens an archive from a stream: an upload, a download, an embedded resource, a database blob.
+    /// A stream that can't seek is read into memory first.
+    /// </summary>
+    /// <param name="stream">The archive's bytes, from its start.</param>
+    /// <param name="leaveOpen">Leave <paramref name="stream"/> open when the archive is disposed (or fails to open).</param>
+    /// <inheritdoc cref="Open(string)" path="/exception"/>
+    public static MdzArchive Open(Stream stream, bool leaveOpen = false)
+    {
+        ArgumentNullException.ThrowIfNull(stream);
+        if (stream.CanSeek)
+            return new(OpenChecked(stream, leaveOpen));
+
+        var buffer = new MemoryStream();
+        try
+        {
+            stream.CopyTo(buffer);
+        }
+        finally
+        {
+            if (!leaveOpen)
+                stream.Dispose();
+        }
+        buffer.Position = 0;
+        return new(OpenChecked(buffer, leaveOpen: false));
+    }
+
+    /// <summary>Closes the archive, and its file or stream unless it was opened with <c>leaveOpen</c>.</summary>
+    public void Dispose()
+    {
+        if (_disposed)
+            return;
+        _disposed = true;
+        _zip.Dispose();
+    }
     private static readonly IReadOnlyDictionary<string, string> ImageMimeTypes =
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -718,11 +794,18 @@ public static class MdzArchive
 
     /// <summary>
     /// Extracts a .mdz archive to a destination directory. Symbolic link entries are skipped, never
-    /// created as links (§13.1); see <see cref="ListSpecialFiles"/>.
+    /// created as links (§13.1); see <see cref="ListSpecialFiles(string)"/>.
     /// </summary>
     public static void Extract(string archivePath, string destinationDirectory)
     {
-        using var archive = OpenChecked(archivePath);
+        using var archive = Open(archivePath);
+        archive.Extract(destinationDirectory);
+    }
+
+    /// <inheritdoc cref="Extract(string, string)"/>
+    public void Extract(string destinationDirectory)
+    {
+        var archive = Zip;
 
         Directory.CreateDirectory(destinationDirectory);
 
@@ -766,16 +849,20 @@ public static class MdzArchive
 
     /// <summary>
     /// Returns a list of all file entry paths within the archive. Symbolic link entries are not
-    /// listed (§13.1); see <see cref="ListSpecialFiles"/>.
+    /// listed (§13.1); see <see cref="ListSpecialFiles(string)"/>.
     /// </summary>
     public static IReadOnlyList<string> List(string archivePath)
     {
-        using var archive = OpenChecked(archivePath);
-        return FileEntries(archive)
+        using var archive = Open(archivePath);
+        return archive.List();
+    }
+
+    /// <inheritdoc cref="List(string)"/>
+    public IReadOnlyList<string> List() =>
+        FileEntries(Zip)
             .Select(EntryPath)
             .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
             .ToList();
-    }
 
     /// <summary>
     /// Symbolic link entries (and other special files) in the archive. They are not listed, can't be
@@ -784,26 +871,40 @@ public static class MdzArchive
     /// </summary>
     public static IReadOnlyList<string> ListSpecialFiles(string archivePath)
     {
-        using var archive = OpenChecked(archivePath);
-        return archive.Entries.Where(IsSymlink).Select(EntryPath).ToList();
+        using var archive = Open(archivePath);
+        return archive.ListSpecialFiles();
     }
+
+    /// <inheritdoc cref="ListSpecialFiles(string)"/>
+    public IReadOnlyList<string> ListSpecialFiles() =>
+        Zip.Entries.Where(IsSymlink).Select(EntryPath).ToList();
 
     /// <summary>
     /// Returns true when a file or directory entry exists in the archive (case-sensitive after NFC, §5.4.1).
     /// </summary>
     public static bool HasEntry(string archivePath, string archiveEntryPath)
     {
-        using var archive = OpenChecked(archivePath);
-        return FindEntryWithDirectoryFallback(archive, archiveEntryPath) is not null;
+        using var archive = Open(archivePath);
+        return archive.HasEntry(archiveEntryPath);
     }
+
+    /// <inheritdoc cref="HasEntry(string, string)"/>
+    public bool HasEntry(string archiveEntryPath) =>
+        FindEntryWithDirectoryFallback(Zip, archiveEntryPath) is not null;
 
     /// <summary>
     /// Finds a file or directory entry by archive path: case-sensitive after NFC normalization (§5.4.1).
     /// </summary>
     public static ArchiveEntry? FindEntry(string archivePath, string archiveEntryPath)
     {
-        using var archive = OpenChecked(archivePath);
-        var entry = FindEntryWithDirectoryFallback(archive, archiveEntryPath);
+        using var archive = Open(archivePath);
+        return archive.FindEntry(archiveEntryPath);
+    }
+
+    /// <inheritdoc cref="FindEntry(string, string)"/>
+    public ArchiveEntry? FindEntry(string archiveEntryPath)
+    {
+        var entry = FindEntryWithDirectoryFallback(Zip, archiveEntryPath);
         return entry is null ? null : ToArchiveEntry(entry);
     }
 
@@ -813,8 +914,15 @@ public static class MdzArchive
     /// </summary>
     public static string? FindCaseOnlyMatch(string archivePath, string archiveEntryPath)
     {
+        using var archive = Open(archivePath);
+        return archive.FindCaseOnlyMatch(archiveEntryPath);
+    }
+
+    /// <inheritdoc cref="FindCaseOnlyMatch(string, string)"/>
+    public string? FindCaseOnlyMatch(string archiveEntryPath)
+    {
         var wanted = MdzSpec.Nfc(NormaliseArchivePath(archiveEntryPath));
-        return List(archivePath).FirstOrDefault(path =>
+        return List().FirstOrDefault(path =>
             MdzSpec.Nfc(path).Equals(wanted, StringComparison.OrdinalIgnoreCase)
             && !MdzSpec.SamePath(path, wanted));
     }
@@ -824,18 +932,25 @@ public static class MdzArchive
     /// </summary>
     public static IReadOnlyList<ArchiveEntry> ListDetailed(string archivePath)
     {
-        using var archive = OpenChecked(archivePath);
-        return FileEntries(archive)
+        using var archive = Open(archivePath);
+        return archive.ListDetailed();
+    }
+
+    /// <inheritdoc cref="ListDetailed(string)"/>
+    public IReadOnlyList<ArchiveEntry> ListDetailed() =>
+        FileEntries(Zip)
             .Select(ToArchiveEntry)
             .OrderBy(e => e.Path, StringComparer.OrdinalIgnoreCase)
             .ToList();
-    }
 
     /// <summary>
     /// Builds an inferred folder tree from all file paths in the archive.
     /// </summary>
     public static IReadOnlyList<PathTreeNode> BuildPathTree(string archivePath) =>
         BuildPathTree(List(archivePath));
+
+    /// <inheritdoc cref="BuildPathTree(string)"/>
+    public IReadOnlyList<PathTreeNode> BuildPathTree() => BuildPathTree(List());
 
     /// <summary>
     /// Builds an inferred folder tree from archive-relative paths.
@@ -882,8 +997,14 @@ public static class MdzArchive
     /// </remarks>
     public static Manifest? ReadManifest(string archivePath)
     {
-        using var archive = OpenChecked(archivePath);
-        var node = ReadManifestNode(archive, requireValid: true);
+        using var archive = Open(archivePath);
+        return archive.ReadManifest();
+    }
+
+    /// <inheritdoc cref="ReadManifest(string)"/>
+    public Manifest? ReadManifest()
+    {
+        var node = ReadManifestNode(Zip, requireValid: true);
         if (node is null)
             return null;
 
@@ -994,13 +1115,26 @@ public static class MdzArchive
     /// <summary>
     /// Resolves the entry point Markdown file for the archive per Section 5.5. Returns null if there
     /// is none, including when manifest.json is unreadable or its <c>entryPoint</c> is invalid or
-    /// missing (which never falls back to another file). <see cref="ResolveEntryPointStrict"/> says why.
+    /// missing (which never falls back to another file). <see cref="ResolveEntryPointStrict(string)"/> says why.
     /// </summary>
     public static string? ResolveEntryPoint(string archivePath)
     {
         try
         {
             return ResolveEntryPointStrict(archivePath);
+        }
+        catch (InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    /// <inheritdoc cref="ResolveEntryPoint(string)"/>
+    public string? ResolveEntryPoint()
+    {
+        try
+        {
+            return ResolveEntryPointStrict();
         }
         catch (InvalidOperationException)
         {
@@ -1015,11 +1149,17 @@ public static class MdzArchive
     /// </summary>
     public static string ResolveEntryPointStrict(string archivePath)
     {
-        using var archive = OpenChecked(archivePath);
-        var manifest = ReadManifestNode(archive, requireValid: true);
+        using var archive = Open(archivePath);
+        return archive.ResolveEntryPointStrict();
+    }
+
+    /// <inheritdoc cref="ResolveEntryPointStrict(string)"/>
+    public string ResolveEntryPointStrict()
+    {
+        var manifest = ReadManifestNode(Zip, requireValid: true);
         if (manifest is not null)
             MdzSpec.CheckManifest(manifest);
-        return MdzSpec.ResolveEntryPoint(FileEntries(archive).Select(EntryPath), manifest);
+        return MdzSpec.ResolveEntryPoint(FileEntries(Zip).Select(EntryPath), manifest);
     }
 
     /// <summary>
@@ -1030,6 +1170,9 @@ public static class MdzArchive
         var manifest = ReadManifest(archivePath);
         return manifest?.Mode ?? "document";
     }
+
+    /// <inheritdoc cref="ResolveMode(string)"/>
+    public string ResolveMode() => ReadManifest()?.Mode ?? "document";
 
     /// <summary>
     /// Resolves a Markdown link written in <paramref name="document"/> (§9.3–9.6). Without a
@@ -1055,6 +1198,19 @@ public static class MdzArchive
             host ?? new SingleArchiveLinkHost(List(archivePath)),
             use);
 
+    /// <inheritdoc cref="ResolveLink(string, string, string, IMdzLinkHost?, string, string)"/>
+    public MdzLinkTarget ResolveLink(
+        string document,
+        string link,
+        IMdzLinkHost? host = null,
+        string archiveHostPath = "archive.mdz",
+        string use = "navigate") =>
+        MdzLinks.ResolveLink(
+            new MdzArchiveLinkSource(archiveHostPath, document),
+            link,
+            host ?? new SingleArchiveLinkHost(List()),
+            use);
+
     private sealed class SingleArchiveLinkHost(IReadOnlyList<string> paths) : IMdzLinkHost
     {
         public string? Kind(string path) => null;
@@ -1068,24 +1224,36 @@ public static class MdzArchive
     /// </summary>
     public static string ReadText(string archivePath, string archiveEntryPath)
     {
-        using var archive = OpenChecked(archivePath);
-        return ReadEntryText(GetFileEntryOrThrow(archive, archiveEntryPath));
+        using var archive = Open(archivePath);
+        return archive.ReadText(archiveEntryPath);
     }
+
+    /// <inheritdoc cref="ReadText(string, string)"/>
+    public string ReadText(string archiveEntryPath) =>
+        ReadEntryText(GetFileEntryOrThrow(Zip, archiveEntryPath));
 
     /// <summary>
     /// Reads raw bytes from an archive entry.
     /// </summary>
     public static byte[] ReadBytes(string archivePath, string archiveEntryPath)
     {
-        using var archive = OpenChecked(archivePath);
-        return ReadEntryBytes(GetFileEntryOrThrow(archive, archiveEntryPath));
+        using var archive = Open(archivePath);
+        return archive.ReadBytes(archiveEntryPath);
     }
+
+    /// <inheritdoc cref="ReadBytes(string, string)"/>
+    public byte[] ReadBytes(string archiveEntryPath) =>
+        ReadEntryBytes(GetFileEntryOrThrow(Zip, archiveEntryPath));
 
     /// <summary>
     /// Reads entry content as raw base64 with no data URI prefix.
     /// </summary>
     public static string ReadBase64(string archivePath, string archiveEntryPath) =>
         Convert.ToBase64String(ReadBytes(archivePath, archiveEntryPath));
+
+    /// <inheritdoc cref="ReadBase64(string, string)"/>
+    public string ReadBase64(string archiveEntryPath) =>
+        Convert.ToBase64String(ReadBytes(archiveEntryPath));
 
     /// <summary>
     /// Reads entry content and returns a data URI string.
@@ -1095,6 +1263,13 @@ public static class MdzArchive
         string archiveEntryPath,
         string? fallbackMime = null)
     {
+        using var archive = Open(archivePath);
+        return archive.ReadDataUri(archiveEntryPath, fallbackMime);
+    }
+
+    /// <inheritdoc cref="ReadDataUri(string, string, string?)"/>
+    public string ReadDataUri(string archiveEntryPath, string? fallbackMime = null)
+    {
         var normalisedPath = NormaliseArchivePath(archiveEntryPath);
         var extension = Path.GetExtension(normalisedPath).TrimStart('.').ToLowerInvariant();
         var mime = ImageMimeTypes.TryGetValue(extension, out var imageMime)
@@ -1102,7 +1277,7 @@ public static class MdzArchive
             : string.IsNullOrWhiteSpace(fallbackMime)
                 ? "application/octet-stream"
                 : fallbackMime.Trim();
-        return $"data:{mime};base64,{ReadBase64(archivePath, normalisedPath)}";
+        return $"data:{mime};base64,{ReadBase64(normalisedPath)}";
     }
 
     // -------------------------------------------------------------------------
@@ -1148,8 +1323,15 @@ public static class MdzArchive
         string archivePath,
         MdzOrphanedAssetsOptions? options = null)
     {
+        using var archive = Open(archivePath);
+        return archive.FindOrphanedAssets(options);
+    }
+
+    /// <inheritdoc cref="FindOrphanedAssets(string, MdzOrphanedAssetsOptions?)"/>
+    public MdzOrphanedAssetsResult FindOrphanedAssets(MdzOrphanedAssetsOptions? options = null)
+    {
         options ??= new MdzOrphanedAssetsOptions();
-        var allEntries = ListDetailed(archivePath);
+        var allEntries = ListDetailed();
         var assetPaths = allEntries
             .Where(entry => !entry.IsDirectory && entry.IsImage)
             .Select(entry => entry.Path)
@@ -1159,7 +1341,7 @@ public static class MdzArchive
 
         var scannedMarkdownPaths = options.ScanMode == "all-markdown"
             ? allEntries.Where(entry => entry.IsMarkdown).Select(entry => entry.Path).ToList()
-            : [NormaliseArchivePath(options.EntryPoint ?? ResolveEntryPoint(archivePath) ?? string.Empty)];
+            : [NormaliseArchivePath(options.EntryPoint ?? ResolveEntryPoint() ?? string.Empty)];
         scannedMarkdownPaths = scannedMarkdownPaths.Where(path => !string.IsNullOrWhiteSpace(path)).ToList();
 
         var referencedAssets = new HashSet<string>(MdzSpec.PathComparer);
@@ -1167,7 +1349,7 @@ public static class MdzArchive
 
         foreach (var markdownPath in scannedMarkdownPaths)
         {
-            var markdown = ReadText(archivePath, markdownPath);
+            var markdown = ReadText(markdownPath);
             foreach (var reference in ExtractMarkdownImageReferences(markdown))
             {
                 if (HasUriScheme(reference))
@@ -1187,7 +1369,7 @@ public static class MdzArchive
                     continue;
                 }
 
-                var entry = FindEntry(archivePath, resolved);
+                var entry = FindEntry(resolved);
                 if (entry is null || entry.IsDirectory)
                 {
                     unresolvedReferences.Add(new MdzOrphanedAssetReferenceIssue(markdownPath, reference, "not-found"));
@@ -1204,7 +1386,7 @@ public static class MdzArchive
             }
         }
 
-        var manifest = ReadManifest(archivePath);
+        var manifest = ReadManifest();
         if (!string.IsNullOrWhiteSpace(manifest?.Cover))
         {
             var cover = NormaliseArchivePath(manifest.Cover.StartsWith("./", StringComparison.Ordinal) ? manifest.Cover[2..] : manifest.Cover);
@@ -1234,20 +1416,27 @@ public static class MdzArchive
     /// </summary>
     public static MdzWorkspace OpenWorkspace(string archivePath, MdzOpenWorkspaceOptions? options = null)
     {
+        using var archive = Open(archivePath);
+        return archive.OpenWorkspace(options);
+    }
+
+    /// <inheritdoc cref="OpenWorkspace(string, MdzOpenWorkspaceOptions?)"/>
+    public MdzWorkspace OpenWorkspace(MdzOpenWorkspaceOptions? options = null)
+    {
         options ??= new MdzOpenWorkspaceOptions();
         // Without the image check, which would read every document; the workspace stays lazy.
-        var validation = Validate(archivePath, new MdzValidateOptions { CheckImages = false });
-        var manifest = ReadManifest(archivePath);
-        var mode = ResolveMode(archivePath);
-        var entryPoint = ResolveEntryPoint(archivePath);
-        var entries = ListDetailed(archivePath);
+        var validation = Validate(new MdzValidateOptions { CheckImages = false });
+        var manifest = ReadManifest();
+        var mode = ResolveMode();
+        var entryPoint = ResolveEntryPoint();
+        var entries = ListDetailed();
 
         var documents = entries
             .Where(entry => entry.IsMarkdown)
             .Select(entry => new MdzWorkspaceDocument(
                 entry.Path,
                 GetDocumentTitle(entry.Path, manifest),
-                ReadText(archivePath, entry.Path),
+                ReadText(entry.Path),
                 entryPoint is not null && MdzSpec.SamePath(entry.Path, entryPoint)))
             .ToList();
 
@@ -1265,12 +1454,12 @@ public static class MdzArchive
                     mimeType,
                     ClassifyAssetKind(entry.Path, mimeType),
                     IsPreviewableAsset(entry.Path, mimeType),
-                    ReadBytes(archivePath, entry.Path));
+                    ReadBytes(entry.Path));
             })
             .ToList();
 
         var orphanedAssets = options.IncludeOrphanedAssetAnalysis
-            ? FindOrphanedAssets(archivePath, new MdzOrphanedAssetsOptions { ScanMode = options.OrphanedAssetScanMode })
+            ? FindOrphanedAssets(new MdzOrphanedAssetsOptions { ScanMode = options.OrphanedAssetScanMode })
             : null;
 
         return new MdzWorkspace(
@@ -1459,88 +1648,97 @@ public static class MdzArchive
     /// <param name="options">Validation controls; <see langword="null"/> for the defaults.</param>
     public static ValidationResult Validate(string archivePath, MdzValidateOptions? options)
     {
-        options ??= new MdzValidateOptions();
-        var errors = new List<string>();
-        var warnings = new List<string>();
-
-        ZipArchive archive;
+        MdzArchive archive;
         try
         {
-            archive = OpenChecked(archivePath);
+            archive = Open(archivePath);
         }
         catch (InvalidOperationException ex)
         {
-            errors.Add(ex.Message);
-            return new ValidationResult { IsValid = false, Errors = errors, Warnings = warnings };
+            return new ValidationResult { IsValid = false, Errors = [ex.Message], Warnings = [] };
         }
 
         using (archive)
+            return archive.Validate(options);
+    }
+
+    /// <inheritdoc cref="Validate(string)"/>
+    /// <remarks>
+    /// The container checks (an unreadable or encrypted ZIP, unsupported compression, duplicate or
+    /// conflicting names) run when the archive is opened, which throws for them; this reports the rest.
+    /// </remarks>
+    /// <param name="options">Validation controls; <see langword="null"/> for the defaults.</param>
+    public ValidationResult Validate(MdzValidateOptions? options = null)
+    {
+        options ??= new MdzValidateOptions();
+        var errors = new List<string>();
+        var warnings = new List<string>();
+        var archive = Zip;
+
+        foreach (var entry in FileEntries(archive))
         {
-            foreach (var entry in FileEntries(archive))
-            {
-                var problem = MdzSpec.PathProblem(EntryPath(entry));
-                if (problem is not null)
-                    errors.Add($"ERR_PATH_INVALID: {problem.Message}");
-            }
+            var problem = MdzSpec.PathProblem(EntryPath(entry));
+            if (problem is not null)
+                errors.Add($"ERR_PATH_INVALID: {problem.Message}");
+        }
 
-            foreach (var entry in archive.Entries.Where(IsSymlink))
-                warnings.Add($"ERR_PATH_INVALID: symbolic link '{EntryPath(entry)}' is ignored and never followed (§4, §13.1).");
+        foreach (var entry in archive.Entries.Where(IsSymlink))
+            warnings.Add($"ERR_PATH_INVALID: symbolic link '{EntryPath(entry)}' is ignored and never followed (§4, §13.1).");
 
-            JsonObject? manifest = null;
-            var manifestEntry = FindEntry(archive, ManifestFileName);
-            if (manifestEntry is not null)
-            {
-                IReadOnlyList<string> duplicates;
-                try
-                {
-                    (manifest, duplicates) = MdzSpec.ParseManifest(ReadEntryText(manifestEntry));
-                }
-                catch (InvalidOperationException ex)
-                {
-                    errors.Add(ex.Message);
-                    return new ValidationResult { IsValid = false, Errors = errors, Warnings = warnings };
-                }
-
-                if (!CheckManifestInto(manifest, duplicates, errors, warnings))
-                    return new ValidationResult { IsValid = false, Errors = errors, Warnings = warnings };
-
-                if (manifest["cover"] is JsonValue cover && cover.TryGetValue<string>(out var coverPath)
-                    && MdzSpec.CoverProblem(cover) is null)
-                {
-                    var found = FindEntry(archive, coverPath.StartsWith("./", StringComparison.Ordinal) ? coverPath[2..] : coverPath);
-                    if (found is null || IsDirectoryEntry(found))
-                        warnings.Add($"manifest 'cover' references '{coverPath}' which does not exist in the archive.");
-                }
-            }
-            else
-            {
-                warnings.Add("No manifest.json present. Version metadata is unavailable.");
-            }
-
+        JsonObject? manifest = null;
+        var manifestEntry = FindEntry(archive, ManifestFileName);
+        if (manifestEntry is not null)
+        {
+            IReadOnlyList<string> duplicates;
             try
             {
-                MdzSpec.ResolveEntryPoint(FileEntries(archive).Select(EntryPath), manifest);
+                (manifest, duplicates) = MdzSpec.ParseManifest(ReadEntryText(manifestEntry));
             }
             catch (InvalidOperationException ex)
             {
-                var message = ex.Message;
-                // A lookup that fails only because of case gets a suggestion, never a silent match (§5.4.1).
-                if (MdzSpec.ErrorCode(ex) == "ERR_ENTRYPOINT_MISSING"
-                    && manifest?["entryPoint"] is JsonValue declared
-                    && declared.TryGetValue<string>(out var wanted))
-                {
-                    wanted = wanted.StartsWith("./", StringComparison.Ordinal) ? wanted[2..] : wanted;
-                    var near = FileEntries(archive).Select(EntryPath).FirstOrDefault(p =>
-                        MdzSpec.Nfc(p).Equals(MdzSpec.Nfc(wanted), StringComparison.OrdinalIgnoreCase));
-                    if (near is not null)
-                        message += $" (did you mean \"{near}\"? Paths are case-sensitive.)";
-                }
-                errors.Add(message);
+                errors.Add(ex.Message);
+                return new ValidationResult { IsValid = false, Errors = errors, Warnings = warnings };
             }
 
-            if (options.CheckImages)
-                warnings.AddRange(MissingImageWarnings(archive));
+            if (!CheckManifestInto(manifest, duplicates, errors, warnings))
+                return new ValidationResult { IsValid = false, Errors = errors, Warnings = warnings };
+
+            if (manifest["cover"] is JsonValue cover && cover.TryGetValue<string>(out var coverPath)
+                && MdzSpec.CoverProblem(cover) is null)
+            {
+                var found = FindEntry(archive, coverPath.StartsWith("./", StringComparison.Ordinal) ? coverPath[2..] : coverPath);
+                if (found is null || IsDirectoryEntry(found))
+                    warnings.Add($"manifest 'cover' references '{coverPath}' which does not exist in the archive.");
+            }
         }
+        else
+        {
+            warnings.Add("No manifest.json present. Version metadata is unavailable.");
+        }
+
+        try
+        {
+            MdzSpec.ResolveEntryPoint(FileEntries(archive).Select(EntryPath), manifest);
+        }
+        catch (InvalidOperationException ex)
+        {
+            var message = ex.Message;
+            // A lookup that fails only because of case gets a suggestion, never a silent match (§5.4.1).
+            if (MdzSpec.ErrorCode(ex) == "ERR_ENTRYPOINT_MISSING"
+                && manifest?["entryPoint"] is JsonValue declared
+                && declared.TryGetValue<string>(out var wanted))
+            {
+                wanted = wanted.StartsWith("./", StringComparison.Ordinal) ? wanted[2..] : wanted;
+                var near = FileEntries(archive).Select(EntryPath).FirstOrDefault(p =>
+                    MdzSpec.Nfc(p).Equals(MdzSpec.Nfc(wanted), StringComparison.OrdinalIgnoreCase));
+                if (near is not null)
+                    message += $" (did you mean \"{near}\"? Paths are case-sensitive.)";
+            }
+            errors.Add(message);
+        }
+
+        if (options.CheckImages)
+            warnings.AddRange(MissingImageWarnings(archive));
 
         return new ValidationResult
         {
@@ -1804,24 +2002,46 @@ public static class MdzArchive
         if (!File.Exists(archivePath))
             throw new FileNotFoundException($"Archive '{archivePath}' does not exist.", archivePath);
 
-        try
-        {
-            ScanCentralDirectory(archivePath);
-        }
-        catch (Exception ex) when (ex is IOException or EndOfStreamException or ArgumentException)
-        {
-            throw MdzSpec.Error("ERR_ZIP_INVALID", "The file is not a valid ZIP archive.");
-        }
+        return OpenChecked(File.OpenRead(archivePath), leaveOpen: false);
+    }
 
-        ZipArchive archive;
+    /// <summary>
+    /// <see cref="OpenChecked(string)"/> over a seekable stream. Unless <paramref name="leaveOpen"/>,
+    /// the stream is disposed with the archive, or at once if the checks fail.
+    /// </summary>
+    private static ZipArchive OpenChecked(Stream stream, bool leaveOpen)
+    {
         try
         {
-            archive = ZipFile.OpenRead(archivePath);
+            try
+            {
+                ScanCentralDirectory(stream);
+                stream.Position = 0;
+            }
+            catch (Exception ex) when (ex is IOException or EndOfStreamException or ArgumentException)
+            {
+                throw MdzSpec.Error("ERR_ZIP_INVALID", "The file is not a valid ZIP archive.");
+            }
+
+            try
+            {
+                return CheckOpened(new ZipArchive(stream, ZipArchiveMode.Read, leaveOpen));
+            }
+            catch (InvalidDataException ex)
+            {
+                throw MdzSpec.Error("ERR_ZIP_INVALID", $"The file is not a valid ZIP archive ({ex.Message}).");
+            }
         }
-        catch (InvalidDataException ex)
+        catch when (!leaveOpen)
         {
-            throw MdzSpec.Error("ERR_ZIP_INVALID", $"The file is not a valid ZIP archive ({ex.Message}).");
+            stream.Dispose();
+            throw;
         }
+    }
+
+    /// <summary>The entry-name and resource-limit checks of <see cref="OpenChecked(string)"/>; disposes the archive if they fail.</summary>
+    private static ZipArchive CheckOpened(ZipArchive archive)
+    {
 
         var problem = MdzSpec.EntrySetProblem(archive.Entries.Select(EntryPath));
         if (problem is not null)
@@ -2600,10 +2820,9 @@ public static class MdzArchive
     /// Reads the central directory directly, for what <see cref="ZipArchive"/> doesn't expose: encrypted
     /// entries (<c>ERR_ZIP_ENCRYPTED</c>) and compression methods other than 0 and 8 (<c>ERR_ZIP_INVALID</c>, §4).
     /// </summary>
-    private static void ScanCentralDirectory(string archivePath)
+    private static void ScanCentralDirectory(Stream stream)
     {
-        using var stream = File.OpenRead(archivePath);
-        using var reader = new BinaryReader(stream, Encoding.UTF8, leaveOpen: false);
+        using var reader = new BinaryReader(stream, Encoding.UTF8, leaveOpen: true);
 
         const uint EndOfCentralDirectorySignature = 0x06054B50;
         const uint CentralDirectoryHeaderSignature = 0x02014B50;
@@ -2867,7 +3086,7 @@ public sealed class MdzValidateOptions
     /// <summary>
     /// Also check that every image a Markdown document uses is in the archive (a warning per
     /// missing image). This reads every Markdown file, so it costs time on large archives.
-    /// Default <see langword="true"/>. <see cref="MdzArchive.OpenWorkspace"/> skips it.
+    /// Default <see langword="true"/>. <see cref="MdzArchive.OpenWorkspace(string, MdzOpenWorkspaceOptions?)"/> skips it.
     /// </summary>
     public bool CheckImages { get; set; } = true;
 }
@@ -2877,7 +3096,7 @@ public sealed class MdzValidateOptions
 /// </summary>
 public sealed class MdzOpenWorkspaceOptions
 {
-    /// <summary>Also run <see cref="MdzArchive.FindOrphanedAssets"/> and fill <see cref="MdzWorkspace.OrphanedAssets"/>.</summary>
+    /// <summary>Also run <see cref="MdzArchive.FindOrphanedAssets(string, MdzOrphanedAssetsOptions?)"/> and fill <see cref="MdzWorkspace.OrphanedAssets"/>.</summary>
     public bool IncludeOrphanedAssetAnalysis { get; set; }
 
     /// <summary>The orphan analysis's <see cref="MdzOrphanedAssetsOptions.ScanMode"/>: <c>entrypoint</c> (default) or <c>all-markdown</c>.</summary>

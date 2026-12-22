@@ -57,10 +57,17 @@ MdzArchive.RemoveFile("book.mdz", "assets/old-image.png");
 
 // Extract
 MdzArchive.Extract("book.mdz", "out");
+
+// Open once for several reads: from a path, a byte array or a stream (an upload, a download)
+using var archive = MdzArchive.Open(uploadStream);
+var entry = archive.ResolveEntryPointStrict();
+var markdown = archive.ReadText(entry);
 ```
 
 ## Public API
-All methods are static on `MdzArchive` and take the archive's file path first.
+Every method is static on `MdzArchive` and takes the archive's file path first: it opens the archive, does one thing and closes it.
+
+To read an archive several times, or one that isn't a file, open it once with `MdzArchive.Open(path)`, `Open(bytes)` or `Open(stream, leaveOpen = false)` and call the same read and check methods on it without the path (`archive.ReadText(entry)`, `archive.Validate()`, `archive.OpenWorkspace()`). Opening runs the same container checks and resource limits. An open archive is read-only and not thread-safe: dispose it when done. A stream that can't seek is read into memory first. Methods that change an archive rewrite its file, so they stay static and take the path.
 
 Read:
 - `ResolveEntryPoint(archivePath)` → the main document's path, or `null`; `ResolveEntryPointStrict(archivePath)` throws with the reason instead
