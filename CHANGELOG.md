@@ -28,6 +28,11 @@
   reads every Markdown file. `OpenWorkspace` skips it, as in core-js, so its validation is
   unchanged.
 
+- The package ships XML documentation (`MDZip.Core.xml` beside the DLL for each target), so
+  IntelliSense and other editors show the API's descriptions (mdzip-core#5). Every public type
+  and member now has one: the option classes, `ValidationResult` and the manifest model's
+  properties were documented for this.
+
 ### Fixed
 - `FindOrphanedAssets` (and `OpenWorkspace`'s orphaned-asset analysis) no longer counts image
   syntax inside code as an image (mdzip-core#6). Code spans, fenced code (backticks or tildes)
