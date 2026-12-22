@@ -11,11 +11,11 @@ Audit for [mdzip-core#7](https://github.com/mdzip-project/mdzip-core/issues/7): 
 | ID | Status | Gaps |
 |---|---|---|
 | R1 Open/read | Met | — |
-| R2 Inspect | **Gaps** | Folder entries can't be listed (G2). `ReadText` turns invalid UTF-8 into U+FFFD without saying so (G3). |
+| R2 Inspect | **Gaps (open)** | Folder entries can't be listed (G2). `ReadText` turns invalid UTF-8 into U+FFFD without saying so (G3). |
 | R3 Resolve links | Met | — |
-| R4 Validate | **Gap** | A manifest that isn't valid UTF-8 passes validation (G4); spec §6.4 says it MUST be `ERR_MANIFEST_INVALID`. |
+| R4 Validate | Met (G4 fixed) | A manifest that wasn't valid UTF-8 passed validation; spec §6.4 says it MUST be `ERR_MANIFEST_INVALID`. |
 | R5 Create | Met | — |
-| R6 Modify | **Gap** | Every rewrite drops stored folder entries (G1). |
+| R6 Modify | Met (G1 fixed) | Every rewrite dropped stored folder entries. |
 | R7 Safety | Met | — |
 
 ## Mapping
@@ -47,7 +47,7 @@ Audit for [mdzip-core#7](https://github.com/mdzip-project/mdzip-core/issues/7): 
 - Covers ZIP, path, symlink, manifest (critical fields as errors, descriptive fields and duplicate members as warnings), `cover` and entry point. Unsupported `spec.version` major is `ERR_VERSION_UNSUPPORTED` (`ValidationParityTests`, `SpecConformanceTests`).
 - Open-time rejection: the instance `Validate` documents that container problems throw from `Open`; the static `Validate` turns them into errors.
 - The missing-image warning (#4) is the image-analysis extension, not format validation; `MdzValidateOptions.CheckImages = false` turns it off.
-- **Invalid UTF-8 in manifest.json: see G4.**
+- A manifest.json that isn't valid UTF-8 is `ERR_MANIFEST_INVALID`, whether read from an archive or a caller's file (G4, `BaselineContractTests`).
 
 ### R5 Create an archive
 
@@ -62,7 +62,7 @@ Audit for [mdzip-core#7](https://github.com/mdzip-project/mdzip-core/issues/7): 
 - Unchanged files keep path and bytes; symbolic links are kept unless `dropSpecialFiles`. Unknown manifest fields survive, nested ones included (`ManifestEditingParityTests`, `MoveFileTests`).
 - Entry point kept: a change that would move it throws `ERR_ENTRYPOINT_CHANGED` unless the manifest sets it explicitly (`ArchiveMutationTests`).
 - Failed operations leave the original untouched and no temporary file behind (`ArchiveMutationTests.UpdateFiles_MissingRemovalDoesNotModifyArchive`, `MoveFileTests.RejectedMoves_LeaveTheArchiveUnchanged`).
-- **Folder entries: see G1.**
+- Folder entries are kept by every rewrite and removed only when named, with their trailing `/`, in `removals`; a file written where a folder is throws `ERR_PATH_CONFLICT` (G1, `BaselineContractTests`).
 
 ### R7 Safety
 
@@ -75,11 +75,11 @@ Audit for [mdzip-core#7](https://github.com/mdzip-project/mdzip-core/issues/7): 
 
 ## Gaps
 
-### G1 — Rewrites drop stored folder entries (R6)
+### G1 — Rewrites drop stored folder entries (R6) — fixed
 
 `UpdateFiles`, `AddFile`, `RemoveFile(s)`, `UpdateManifest` and `MoveFile` copy file and symbolic-link entries, but not folder entries (`name/`). An archive with an empty folder entry `empty/` loses it on any edit. Spec §14.1 item 4 says an editor MUST preserve every entry it doesn't intend to change, and R6 names directory entries explicitly.
 
-Fix: copy folder entries unchanged in every rewrite, and drop one only when the caller removes it. `MoveFile` moves one file, so it only needs to keep them.
+Fixed: every rewrite copies folder entries unchanged (path, timestamp, attributes); `removals` can name one (`empty/`) to drop it. The rewritten entry set is checked, so a file written or moved where a folder entry is throws `ERR_PATH_CONFLICT` instead of quietly dropping the folder.
 
 ### G2 — Folder entries can't be listed (R2)
 
@@ -93,11 +93,11 @@ Fix (API choice): include folder entries in `ListDetailed` with `IsDirectory = t
 
 Fix (behaviour choice): either throw (a new code, or `ERR_ZIP_INVALID`-style message) or keep replacing and document it. Throwing is stricter; replacing keeps viewers showing a slightly broken file.
 
-### G4 — A manifest that isn't valid UTF-8 passes validation (R4, spec §6.4)
+### G4 — A manifest that isn't valid UTF-8 passes validation (R4, spec §6.4) — fixed
 
 The manifest is decoded with the same replacing decoder, so invalid bytes inside a JSON string become U+FFFD and the manifest parses. Spec §6.4: a manifest that is not valid UTF-8 is invalid and the consumer MUST report `ERR_MANIFEST_INVALID`. Reproduced with `"title": "A\xFFB"`: `Validate` returns `IsValid = true`.
 
-Fix: decode manifest.json strictly (throwing on invalid bytes) everywhere it is read: `ReadManifest`, `ResolveEntryPoint`, `Validate` and the rewrites. This is not optional: it's a MUST in the spec.
+Fixed: manifest.json is decoded strictly everywhere it is read (`ReadManifest`, `ResolveEntryPoint`, `Validate`, the rewrites, and a manifest.json a caller supplies to `Create`, `CreateFromFiles` or `UpdateFiles`); invalid bytes are `ERR_MANIFEST_INVALID`. A BOM is still accepted.
 
 ## Not gaps
 

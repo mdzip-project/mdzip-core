@@ -214,7 +214,7 @@ public sealed class MdzArchive : IDisposable
         }
         else if (provided >= 0)
         {
-            manifestNode = MdzSpec.ParseManifest(File.ReadAllText(fileList[provided].LocalPath, Encoding.UTF8)).Manifest;
+            manifestNode = MdzSpec.ParseManifest(ManifestText(File.ReadAllBytes(fileList[provided].LocalPath))).Manifest;
         }
         else
         {
@@ -470,9 +470,12 @@ public sealed class MdzArchive : IDisposable
     /// <remarks>
     /// <list type="bullet">
     /// <item>Paths match case-sensitively after NFC (§5.4.1); written paths are stored in NFC.</item>
-    /// <item>Untouched entries keep their bytes, timestamps and attributes. Symbolic link entries are
-    /// kept unless <paramref name="dropSpecialFiles"/> is true or they are named in
+    /// <item>Untouched entries keep their bytes, timestamps and attributes. Folder entries (<c>name/</c>)
+    /// are kept unless named in <paramref name="removals"/>, with their trailing <c>/</c>. Symbolic link
+    /// entries are kept unless <paramref name="dropSpecialFiles"/> is true or they are named in
     /// <paramref name="removals"/> (§4, §14.1).</item>
+    /// <item>The result must still be one archive: a written file whose path is also a folder throws
+    /// <c>ERR_PATH_CONFLICT</c> (§5.4).</item>
     /// <item>The existing manifest is kept as read — unknown fields and descriptive values this library
     /// would ignore survive (§6.3) — and its <c>modified</c> refreshed. An archive without a manifest
     /// gets one recording its entry point.</item>
@@ -521,13 +524,14 @@ public sealed class MdzArchive : IDisposable
             using var sourceArchive = OpenChecked(archivePath);
             var fileEntries = FileEntries(sourceArchive).ToList();
             var specialEntries = sourceArchive.Entries.Where(IsSymlink).ToList();
+            var folderEntries = sourceArchive.Entries.Where(IsDirectoryEntry).ToList();
             var existingPaths = fileEntries.Select(EntryPath).Where(p => p != ManifestFileName).ToList();
 
-            // Removals: NFC key → stored name, which must exist (symbolic links included).
+            // Removals: NFC key → stored name, which must exist (symbolic links and folder entries included).
             var normalizedRemovals = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (var removal in removalRequests)
             {
-                var stored = MdzSpec.FindPath(fileEntries.Concat(specialEntries).Select(EntryPath), removal)
+                var stored = MdzSpec.FindPath(fileEntries.Concat(specialEntries).Concat(folderEntries).Select(EntryPath), removal)
                     ?? throw new FileNotFoundException($"ERR_NOT_FOUND: Entry '{removal}' was not found in archive.", removal);
                 normalizedRemovals[MdzSpec.Nfc(stored)] = stored;
             }
@@ -560,7 +564,7 @@ public sealed class MdzArchive : IDisposable
             if (normalizedWrites.TryGetValue(ManifestFileName, out var manifestWrite))
             {
                 explicitManifest = true;
-                manifestNode = MdzSpec.ParseManifest(File.ReadAllText(manifestWrite.LocalPath, Encoding.UTF8)).Manifest;
+                manifestNode = MdzSpec.ParseManifest(ManifestText(File.ReadAllBytes(manifestWrite.LocalPath))).Manifest;
                 StampManifestNode(manifestNode, setCreatedIfMissing: true);
                 EnsureWritableManifest(manifestNode);
             }
@@ -607,18 +611,22 @@ public sealed class MdzArchive : IDisposable
                     $"this change would move the entry point from \"{entryPointBefore}\" to \"{entryPointAfter}\"; set manifest entryPoint to change it.");
             }
 
-            foreach (var sourceEntry in fileEntries.Concat(specialEntries))
+            // Every entry not removed or replaced is kept, folder entries included (§14.1).
+            var keptEntries = sourceArchive.Entries.Where(sourceEntry =>
             {
                 var key = MdzSpec.Nfc(EntryPath(sourceEntry));
-                if (normalizedRemovals.ContainsKey(key)
-                    || normalizedWrites.ContainsKey(key)
-                    || (manifestNode is not null && key == ManifestFileName))
-                {
-                    continue;
-                }
+                return !normalizedRemovals.ContainsKey(key)
+                    && !normalizedWrites.ContainsKey(key)
+                    && !(manifestNode is not null && key == ManifestFileName);
+            }).ToList();
+            var problem = MdzSpec.EntrySetProblem(keptEntries.Select(EntryPath)
+                .Concat(normalizedWrites.Keys.Where(path => path != ManifestFileName))
+                .Concat(manifestNode is null ? [] : [ManifestFileName]));
+            if (problem is not null)
+                throw problem.ToException();
 
+            foreach (var sourceEntry in keptEntries)
                 CopyEntry(sourceEntry, destinationArchive);
-            }
 
             foreach (var write in normalizedWrites.Values.Where(write => write.ArchivePath != ManifestFileName))
                 WriteFileEntry(destinationArchive, write.ArchivePath, write.LocalPath);
@@ -648,7 +656,7 @@ public sealed class MdzArchive : IDisposable
     /// <item>The manifest's <c>entryPoint</c>, <c>cover</c> and <c>files[].path</c> are updated when they
     /// name the moved file. Moving the entry point moves it: the result never opens at another file.</item>
     /// <item>The entry keeps its content, timestamp and attributes; only its name changes. Every other
-    /// entry is kept as <see cref="UpdateFiles"/> keeps untouched entries.</item>
+    /// entry is kept unchanged, folder entries and symbolic links included.</item>
     /// <item>The new path must pass the spec's path rules (<c>ERR_PATH_INVALID</c>) and is stored in NFC.
     /// It must not name another file, including one that differs only in letter case, nor a folder
     /// (<c>ERR_DUPLICATE_PATH</c>, <c>ERR_PATH_CONFLICT</c>). A case-only rename of the same file is
@@ -762,8 +770,6 @@ public sealed class MdzArchive : IDisposable
                     continue;
                 if (sourceEntry == moving)
                     CopyEntry(sourceEntry, destinationArchive, to);
-                else if (IsDirectoryEntry(sourceEntry))
-                    continue; // folder entries are implied by the paths of the files in them, as in UpdateFiles
                 else
                     CopyEntry(sourceEntry, destinationArchive);
             }
@@ -1072,7 +1078,8 @@ public sealed class MdzArchive : IDisposable
             MdzSpec.CheckManifest(node);
             MdzSpec.ResolveEntryPoint(archivePaths, node);
 
-            foreach (var sourceEntry in FileEntries(sourceArchive).Concat(sourceArchive.Entries.Where(IsSymlink)))
+            // Every other entry is kept: files, folder entries and symbolic links (§14.1).
+            foreach (var sourceEntry in sourceArchive.Entries)
             {
                 if (EntryPath(sourceEntry) != ManifestFileName)
                     CopyEntry(sourceEntry, destinationArchive);
@@ -1692,7 +1699,7 @@ public sealed class MdzArchive : IDisposable
             IReadOnlyList<string> duplicates;
             try
             {
-                (manifest, duplicates) = MdzSpec.ParseManifest(ReadEntryText(manifestEntry));
+                (manifest, duplicates) = MdzSpec.ParseManifest(ManifestText(ReadEntryBytes(manifestEntry)));
             }
             catch (InvalidOperationException ex)
             {
@@ -1955,6 +1962,25 @@ public sealed class MdzArchive : IDisposable
     }
 
     /// <summary>An entry's UTF-8 text (a leading BOM is dropped), checked as <see cref="CopyEntryData"/> describes.</summary>
+    private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+
+    /// <summary>
+    /// manifest.json's text. Bytes that aren't valid UTF-8 make the manifest invalid
+    /// (<c>ERR_MANIFEST_INVALID</c>, §6.4), never replacement characters. A BOM is left for
+    /// <see cref="MdzSpec.ParseManifest"/> to strip.
+    /// </summary>
+    private static string ManifestText(byte[] bytes)
+    {
+        try
+        {
+            return StrictUtf8.GetString(bytes);
+        }
+        catch (DecoderFallbackException)
+        {
+            throw MdzSpec.Error("ERR_MANIFEST_INVALID", "manifest.json is not valid UTF-8 (§6.4).");
+        }
+    }
+
     private static string ReadEntryText(ZipArchiveEntry entry)
     {
         using var reader = new StreamReader(new MemoryStream(ReadEntryBytes(entry)), Encoding.UTF8);
@@ -2469,7 +2495,7 @@ public sealed class MdzArchive : IDisposable
 
         try
         {
-            return MdzSpec.ParseManifest(ReadEntryText(manifestEntry)).Manifest;
+            return MdzSpec.ParseManifest(ManifestText(ReadEntryBytes(manifestEntry))).Manifest;
         }
         catch (InvalidOperationException) when (!requireValid)
         {
@@ -2480,7 +2506,7 @@ public sealed class MdzArchive : IDisposable
     /// <summary>A caller's manifest.json, which must be fully valid (§6.4): a producer doesn't write values a consumer would ignore.</summary>
     private static JsonObject ReadProvidedManifest(string localPath)
     {
-        var node = MdzSpec.ParseManifest(File.ReadAllText(localPath, Encoding.UTF8)).Manifest;
+        var node = MdzSpec.ParseManifest(ManifestText(File.ReadAllBytes(localPath))).Manifest;
         EnsureWritableManifest(node);
         return node;
     }

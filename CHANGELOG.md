@@ -52,6 +52,15 @@
   properties were documented for this.
 
 ### Fixed
+- Editing an archive no longer drops its folder entries (`name/`), which spec §14.1 says an editor
+  must keep. `UpdateFiles`, `AddFile`, `RemoveFile(s)`, `UpdateManifest` and `MoveFile` copy them
+  unchanged; name one in `removals` (`"empty/"`) to remove it. Writing or moving a file to a path
+  that is a folder entry now throws `ERR_PATH_CONFLICT` instead of dropping the folder
+  (mdzip-core#7 audit, G1).
+- A `manifest.json` that isn't valid UTF-8 is now invalid (`ERR_MANIFEST_INVALID`), as spec §6.4
+  requires. It used to be read with replacement characters and pass validation. This applies to
+  every read of an archive's manifest and to a manifest.json a caller supplies when creating or
+  updating an archive. A UTF-8 BOM is still accepted (mdzip-core#7 audit, G4).
 - `FindOrphanedAssets` (and `OpenWorkspace`'s orphaned-asset analysis) no longer counts image
   syntax inside code as an image (mdzip-core#6). Code spans, fenced code (backticks or tildes)
   and indented code are skipped, so an image shown only in a code example is reported as orphaned,
