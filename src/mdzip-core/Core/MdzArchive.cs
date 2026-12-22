@@ -934,7 +934,12 @@ public sealed class MdzArchive : IDisposable
     }
 
     /// <summary>
-    /// Returns detailed entry information for all file entries in the archive.
+    /// Returns detailed information for every file and folder entry in the archive, sorted by path
+    /// (case-insensitive). A stored folder entry has <see cref="ArchiveEntry.IsDirectory"/> set and
+    /// its stored path, ending in <c>/</c> (<c>docs/</c>), with size 0; folders that only appear in
+    /// file paths aren't listed (see <see cref="BuildPathTree(string)"/>). Symbolic link entries are
+    /// not listed (§13.1); see <see cref="ListSpecialFiles(string)"/>. <see cref="List(string)"/>
+    /// lists files only.
     /// </summary>
     public static IReadOnlyList<ArchiveEntry> ListDetailed(string archivePath)
     {
@@ -944,7 +949,8 @@ public sealed class MdzArchive : IDisposable
 
     /// <inheritdoc cref="ListDetailed(string)"/>
     public IReadOnlyList<ArchiveEntry> ListDetailed() =>
-        FileEntries(Zip)
+        Zip.Entries
+            .Where(entry => !IsSymlink(entry))
             .Select(ToArchiveEntry)
             .OrderBy(e => e.Path, StringComparer.OrdinalIgnoreCase)
             .ToList();
@@ -2923,8 +2929,16 @@ public sealed class MdzArchive : IDisposable
 }
 
 /// <summary>
-/// Detailed information about a single archive entry.
+/// Detailed information about a single archive entry: a file, or a stored folder entry
+/// (<paramref name="IsDirectory"/>, <paramref name="Path"/> ending in <c>/</c>, sizes 0).
 /// </summary>
+/// <param name="Path">The stored path; a folder entry's ends in <c>/</c>.</param>
+/// <param name="Size">Uncompressed size in bytes; 0 for a folder.</param>
+/// <param name="CompressedSize">Compressed size in bytes; 0 for a folder.</param>
+/// <param name="LastModified">The entry's ZIP timestamp, as UTC.</param>
+/// <param name="IsDirectory">True for a folder entry.</param>
+/// <param name="IsMarkdown">True for a Markdown file (<c>.md</c>, <c>.markdown</c>).</param>
+/// <param name="IsImage">True for a file with a known image extension.</param>
 public record ArchiveEntry(
     string Path,
     long Size,

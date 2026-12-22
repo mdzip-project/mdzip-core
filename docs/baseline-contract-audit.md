@@ -11,7 +11,7 @@ Audit for [mdzip-core#7](https://github.com/mdzip-project/mdzip-core/issues/7): 
 | ID | Status | Gaps |
 |---|---|---|
 | R1 Open/read | Met | — |
-| R2 Inspect | **Gaps (open)** | Folder entries can't be listed (G2). `ReadText` turns invalid UTF-8 into U+FFFD without saying so (G3). |
+| R2 Inspect | **Gap (open)** | `ReadText` turns invalid UTF-8 into U+FFFD without saying so (G3). Folder entries couldn't be listed (G2, fixed). |
 | R3 Resolve links | Met | — |
 | R4 Validate | Met (G4 fixed) | A manifest that wasn't valid UTF-8 passed validation; spec §6.4 says it MUST be `ERR_MANIFEST_INVALID`. |
 | R5 Create | Met | — |
@@ -30,7 +30,7 @@ Audit for [mdzip-core#7](https://github.com/mdzip-project/mdzip-core/issues/7): 
 
 ### R2 Inspect entries and metadata
 
-- Enumerate stored paths: `List`, `ListDetailed` (`ArchiveEntry` has `IsDirectory`), `BuildPathTree`. **These list files only; see G2.**
+- Enumerate stored paths: `ListDetailed` lists files and stored folder entries, telling them apart with `ArchiveEntry.IsDirectory` (G2); `List` lists files only; `BuildPathTree` infers folders from file paths (`BaselineContractTests.ListDetailed_IncludesFolderEntries_AndListDoesNot`).
 - Exact case/NFC lookup: `HasEntry`, `FindEntry` (files and stored folder entries); `FindCaseOnlyMatch` only suggests, never opens. Tests: `ReadInspectParityTests.HasEntry_AndFindEntry_AreCaseSensitiveWithDirectoryFallback`, `Spec12FixtureTests` (`path-matching-cases`).
 - Read bytes and UTF-8 text: `ReadBytes`, `ReadText`. A missing entry is `FileNotFoundException` (`ERR_NOT_FOUND`); a folder is rejected (`ReadInspectParityTests.ReadText_RejectsDirectoriesAndMissingEntries`). **Invalid UTF-8: see G3.**
 - Manifest, entry point, mode: `ReadManifest` (unknown fields in `Manifest.AdditionalFields`), `ResolveEntryPoint` / `ResolveEntryPointStrict`, `ResolveMode`. Tests: `Spec12FixtureTests` (`manifest-cases`), `EntryPointFixtureTests`.
@@ -81,11 +81,11 @@ Audit for [mdzip-core#7](https://github.com/mdzip-project/mdzip-core/issues/7): 
 
 Fixed: every rewrite copies folder entries unchanged (path, timestamp, attributes); `removals` can name one (`empty/`) to drop it. The rewritten entry set is checked, so a file written or moved where a folder entry is throws `ERR_PATH_CONFLICT` instead of quietly dropping the folder.
 
-### G2 — Folder entries can't be listed (R2)
+### G2 — Folder entries can't be listed (R2) — fixed
 
 `List` and `ListDetailed` return files only, and `BuildPathTree` infers folders from file paths, so a stored empty folder is invisible unless the caller already knows its name (`HasEntry("empty")` finds it). R2 asks to enumerate stored paths and tell files from folders. `ArchiveEntry.IsDirectory` exists but is never true in a listing.
 
-Fix (API choice): include folder entries in `ListDetailed` with `IsDirectory = true`, or add an option or method for them. Changing `ListDetailed` affects callers that assume every row is a file.
+Fixed: `ListDetailed` includes stored folder entries with `IsDirectory = true`, their stored path ending in `/` (the form `removals` takes) and sizes 0. `List` still lists files only. Callers that treat every `ListDetailed` row as a file need to skip `IsDirectory` rows; inside the library, `FindOrphanedAssets` and `OpenWorkspace` already did.
 
 ### G3 — `ReadText` replaces invalid UTF-8 silently (R2)
 

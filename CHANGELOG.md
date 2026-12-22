@@ -51,6 +51,13 @@
   and member now has one: the option classes, `ValidationResult` and the manifest model's
   properties were documented for this.
 
+### Changed
+- `ListDetailed` now lists stored folder entries as well as files (mdzip-core#7 audit, G2), so an
+  empty folder in an archive can be found. A folder row has `IsDirectory = true`, its stored path
+  ending in `/` (`docs/`, the form `UpdateFiles` takes in `removals`) and sizes 0. Folders that
+  only appear in file paths aren't listed. `List` still lists files only. Code that treats every
+  `ListDetailed` row as a file should skip `IsDirectory` rows.
+
 ### Fixed
 - Editing an archive no longer drops its folder entries (`name/`), which spec §14.1 says an editor
   must keep. `UpdateFiles`, `AddFile`, `RemoveFile(s)`, `UpdateManifest` and `MoveFile` copy them

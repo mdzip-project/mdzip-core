@@ -149,6 +149,51 @@ public class BaselineContractTests
         }
     }
 
+    // ---- G2 (R2): folder entries are listed ----
+
+    [Fact]
+    public void ListDetailed_IncludesFolderEntries_AndListDoesNot()
+    {
+        var archive = ArchiveWithFolders();
+        try
+        {
+            using var open = MdzArchive.Open(archive);
+            var detailed = open.ListDetailed();
+
+            Assert.Equal(["docs/", "docs/a.md", "empty/", "index.md", "manifest.json"], detailed.Select(e => e.Path));
+            var folder = Assert.Single(detailed, e => e.Path == "empty/");
+            Assert.True(folder.IsDirectory);
+            Assert.Equal((0L, 0L, false, false), (folder.Size, folder.CompressedSize, folder.IsMarkdown, folder.IsImage));
+            Assert.All(detailed.Where(e => !e.Path.EndsWith('/')), e => Assert.False(e.IsDirectory));
+
+            Assert.Equal(["docs/a.md", "index.md", "manifest.json"], open.List());
+            Assert.Equal(MdzArchive.ListDetailed(archive), detailed);
+        }
+        finally
+        {
+            File.Delete(archive);
+        }
+    }
+
+    [Fact]
+    public void FolderEntries_DontBecomeDocumentsOrAssets()
+    {
+        var archive = ArchiveWithFolders();
+        try
+        {
+            using var open = MdzArchive.Open(archive);
+            var workspace = open.OpenWorkspace(new MdzOpenWorkspaceOptions { IncludeOrphanedAssetAnalysis = true });
+
+            Assert.Equal(["docs/a.md", "index.md"], workspace.Documents.Select(d => d.Path).Order(StringComparer.Ordinal));
+            Assert.Empty(workspace.Assets);
+            Assert.Empty(workspace.OrphanedAssets!.AssetPaths);
+        }
+        finally
+        {
+            File.Delete(archive);
+        }
+    }
+
     // ---- G4 (R4, spec §6.4): manifest.json must be valid UTF-8 ----
 
     private static byte[] ManifestWithBadByte() =>
