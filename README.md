@@ -70,6 +70,7 @@ Read:
 - `List(archivePath)`, `ListDetailed(archivePath)`, `ListSpecialFiles(archivePath)`, `BuildPathTree(...)`
 - `HasEntry(archivePath, entryPath)`, `FindEntry(...)`, `FindCaseOnlyMatch(...)`
 - `ResolveLink(archivePath, document, link, host = null, archiveHostPath = "archive.mdz", use = "navigate")` (see below)
+- `FindReferences(markdown)` → the images and links in a document's Markdown, each with its target's position, so it can be rewritten in place
 - `OpenWorkspace(archivePath, options = null)`: documents and assets as one model, for editors
 - `InferMimeType(path)`, `ClassifyAssetKind(path)`, `IsPreviewableAsset(path)`
 
@@ -82,11 +83,12 @@ Create:
 Change an existing archive (entries you don't touch and unknown manifest fields are kept):
 - `UpdateFiles(archivePath, writes, removals = null, manifest = null, dropSpecialFiles = false)`: `writes` are `ArchiveWriteSpec(ArchivePath, LocalPath)`
 - `AddFile(archivePath, entryPath, localFilePath)`, `RemoveFile(archivePath, entryPath)`, `RemoveFiles(archivePath, entryPaths)`
+- `MoveFile(archivePath, oldPath, newPath)`: renames a file, keeping its content and timestamp, and updates the manifest's `entryPoint`, `cover` and `files` when they name it (links in documents aren't rewritten)
 - `UpdateManifest(archivePath, metadata, options = null)`, `SplitManifestMetadata(manifest)`
 - `FindOrphanedAssets(archivePath, options = null)`: images no document uses
 
 Check and extract:
-- `Validate(archivePath)`, `ValidateManifest(manifestJson)`, `GetValidationStatus(result)`
+- `Validate(archivePath)`, `Validate(archivePath, options)` (`CheckImages = false` skips the missing-image check), `ValidateManifest(manifestJson)`, `GetValidationStatus(result)`
 - `Extract(archivePath, destinationDirectory)`
 
 The spec's rules are public too: `MdzSpec` (paths, entry point, manifest checks, `ErrorCode`) and `MdzLinks.ResolveLink`.

@@ -3,6 +3,14 @@
 ## [Unreleased]
 
 ### Added
+- `MdzArchive.MoveFile(archivePath, oldPath, newPath)`: moves (renames) a file inside an archive in
+  one atomic rewrite (mdzip-core#12). The manifest's `entryPoint`, `cover` and `files[].path` follow
+  the file when they name it, so moving the main document keeps it the main document. The entry
+  keeps its content, timestamp and attributes. The new path must pass the spec's path rules and
+  must not name another file, even one that differs only in letter case (`ERR_DUPLICATE_PATH`), or
+  a folder (`ERR_PATH_CONFLICT`); a case-only rename of the same file is allowed. `manifest.json`
+  can't be moved. Links in Markdown documents aren't rewritten. On failure the archive is
+  unchanged.
 - `MdzArchive.FindReferences(markdown)`: the images a Markdown document shows and the links it
   makes, as `MdzReference` records in source order. Each has its `Kind` (`Markdown`, `Html` or
   `ReferenceDefinition`), `IsImage`, its `Target` and the target's position as written

@@ -563,6 +563,155 @@ public static class MdzArchive
         return result!;
     }
 
+    /// <summary>
+    /// Moves (renames) a file inside an existing .mdz archive in one atomic rewrite, keeping the
+    /// manifest's own references to it correct (mdzip-core#12).
+    /// </summary>
+    /// <remarks>
+    /// <list type="bullet">
+    /// <item>The manifest's <c>entryPoint</c>, <c>cover</c> and <c>files[].path</c> are updated when they
+    /// name the moved file. Moving the entry point moves it: the result never opens at another file.</item>
+    /// <item>The entry keeps its content, timestamp and attributes; only its name changes. Every other
+    /// entry is kept as <see cref="UpdateFiles"/> keeps untouched entries.</item>
+    /// <item>The new path must pass the spec's path rules (<c>ERR_PATH_INVALID</c>) and is stored in NFC.
+    /// It must not name another file, including one that differs only in letter case, nor a folder
+    /// (<c>ERR_DUPLICATE_PATH</c>, <c>ERR_PATH_CONFLICT</c>). A case-only rename of the same file is
+    /// allowed. <c>manifest.json</c> can't be moved, nor moved onto.</item>
+    /// <item>Links to the file inside Markdown documents are not rewritten.</item>
+    /// <item>The manifest is kept as read (§6.3) and its <c>modified</c> refreshed; an archive without one
+    /// gets one recording its entry point. If anything fails, the archive is left unchanged.</item>
+    /// </list>
+    /// </remarks>
+    /// <param name="archivePath">The archive file.</param>
+    /// <param name="oldPath">The file's current path in the archive (matched case-sensitively after NFC, §5.4.1).</param>
+    /// <param name="newPath">Its new path.</param>
+    /// <exception cref="FileNotFoundException">The archive, or <paramref name="oldPath"/> in it (<c>ERR_NOT_FOUND</c>), doesn't exist.</exception>
+    /// <exception cref="InvalidOperationException">An invalid or conflicting path, or an invalid manifest.</exception>
+    public static ArchiveMutationResult MoveFile(string archivePath, string oldPath, string newPath)
+    {
+        if (!File.Exists(archivePath))
+            throw new FileNotFoundException($"Archive '{archivePath}' does not exist.", archivePath);
+
+        var from = NormaliseArchivePath(oldPath);
+        var to = MdzSpec.Nfc(NormaliseArchivePath(newPath));
+        var pathError = PathValidator.Validate(to);
+        if (pathError is not null)
+            throw MdzSpec.Error("ERR_PATH_INVALID", $"Invalid path '{to}': {pathError}");
+        if (MdzSpec.SamePath(from, ManifestFileName) || MdzSpec.SamePath(to, ManifestFileName)
+            || to.Equals(ManifestFileName, StringComparison.OrdinalIgnoreCase))
+        {
+            throw MdzSpec.Error("ERR_PATH_INVALID", "manifest.json can't be moved, and no file can be moved onto it.");
+        }
+
+        ArchiveMutationResult? result = null;
+        CreateAtomic(archivePath, destinationArchive =>
+        {
+            using var sourceArchive = OpenChecked(archivePath);
+            var fileEntries = FileEntries(sourceArchive).ToList();
+            var existingPaths = fileEntries.Select(EntryPath).Where(p => p != ManifestFileName).ToList();
+
+            var stored = MdzSpec.FindPath(existingPaths, from)
+                ?? throw new FileNotFoundException($"ERR_NOT_FOUND: Entry '{from}' was not found in archive.", from);
+            var moving = fileEntries.First(entry => EntryPath(entry) == stored);
+
+            // Another file at the new path, exactly or by letter case only, is a collision; the file
+            // itself is not, so a case-only rename works.
+            var clash = sourceArchive.Entries.Where(entry => !IsDirectoryEntry(entry)).Select(EntryPath).FirstOrDefault(path =>
+                path != stored
+                && MdzSpec.Nfc(path).Equals(to, StringComparison.OrdinalIgnoreCase));
+            if (clash is not null)
+            {
+                throw MdzSpec.Error(
+                    "ERR_DUPLICATE_PATH",
+                    MdzSpec.SamePath(clash, to)
+                        ? $"'{to}' already exists in the archive."
+                        : $"'{to}' differs only in letter case from '{clash}', which already exists in the archive (§5.4).");
+            }
+            var nextNames = sourceArchive.Entries.Select(EntryPath).Where(path => path != stored).Append(to).ToList();
+            var problem = MdzSpec.EntrySetProblem(nextNames);
+            if (problem is not null)
+                throw problem.ToException();
+
+            JsonObject? existingManifest;
+            try
+            {
+                existingManifest = ReadManifestNode(sourceArchive, requireValid: true);
+            }
+            catch (InvalidOperationException ex)
+            {
+                throw MdzSpec.Error("ERR_MANIFEST_INVALID", $"Existing manifest.json is invalid: {ex.Message}");
+            }
+            var entryPointBefore = MdzSpec.TryResolveEntryPoint(existingPaths, existingManifest);
+
+            JsonObject manifestNode;
+            if (existingManifest is not null)
+            {
+                // Kept as read, so unknown fields survive (§6.3); only critical fields must be valid.
+                manifestNode = existingManifest;
+                StampManifestNode(manifestNode, setCreatedIfMissing: false);
+                MdzSpec.CheckManifest(manifestNode);
+            }
+            else
+            {
+                manifestNode = ManifestToNode(CreateManifest());
+            }
+
+            RenameManifestPath(manifestNode, "entryPoint", stored, to);
+            RenameManifestPath(manifestNode, "cover", stored, to);
+            if (manifestNode["files"] is JsonArray mapped)
+            {
+                foreach (var item in mapped.OfType<JsonObject>())
+                    RenameManifestPath(item, "path", stored, to);
+            }
+
+            // Producers MUST write entryPoint (§14.1): record the file the archive opened at, moved
+            // with it if it was this one.
+            if (!manifestNode.ContainsKey("entryPoint") && entryPointBefore is not null)
+                manifestNode["entryPoint"] = MdzSpec.SamePath(entryPointBefore, stored) ? to : entryPointBefore;
+
+            var nextPaths = existingPaths.Where(path => path != stored).Append(to).ToList();
+            var expected = entryPointBefore is not null && MdzSpec.SamePath(entryPointBefore, stored) ? to : entryPointBefore;
+            var entryPointAfter = MdzSpec.ResolveEntryPoint(nextPaths, manifestNode);
+            if (expected is not null && !MdzSpec.SamePath(expected, entryPointAfter))
+            {
+                throw MdzSpec.Error(
+                    "ERR_ENTRYPOINT_CHANGED",
+                    $"this move would change the entry point from \"{expected}\" to \"{entryPointAfter}\".");
+            }
+
+            foreach (var sourceEntry in sourceArchive.Entries)
+            {
+                var name = EntryPath(sourceEntry);
+                if (name == ManifestFileName)
+                    continue;
+                if (sourceEntry == moving)
+                    CopyEntry(sourceEntry, destinationArchive, to);
+                else if (IsDirectoryEntry(sourceEntry))
+                    continue; // folder entries are implied by the paths of the files in them, as in UpdateFiles
+                else
+                    CopyEntry(sourceEntry, destinationArchive);
+            }
+            WriteManifestEntry(destinationArchive, SerializeManifestNode(manifestNode));
+
+            result = new ArchiveMutationResult(
+                NodeToManifest(manifestNode),
+                entryPointAfter,
+                nextPaths.Append(ManifestFileName).OrderBy(path => path, StringComparer.OrdinalIgnoreCase).ToList());
+        });
+
+        return result!;
+    }
+
+    /// <summary>Points a manifest path field at <paramref name="to"/> when it names <paramref name="from"/>, keeping a leading <c>./</c>.</summary>
+    private static void RenameManifestPath(JsonObject node, string field, string from, string to)
+    {
+        if (node[field] is not JsonValue value || !value.TryGetValue<string>(out var path))
+            return;
+        var dotSlash = path.StartsWith("./", StringComparison.Ordinal);
+        if (MdzSpec.SamePath(dotSlash ? path[2..] : path, from))
+            node[field] = dotSlash ? "./" + to : to;
+    }
+
     // -------------------------------------------------------------------------
     // Extract
     // -------------------------------------------------------------------------
@@ -2191,9 +2340,9 @@ public static class MdzArchive
     /// Copies an entry unchanged: content, timestamp and external attributes (so a symbolic link stays
     /// what it was, §14.1).
     /// </summary>
-    private static void CopyEntry(ZipArchiveEntry sourceEntry, ZipArchive destinationArchive)
+    private static void CopyEntry(ZipArchiveEntry sourceEntry, ZipArchive destinationArchive, string? newName = null)
     {
-        var destinationEntry = destinationArchive.CreateEntry(EntryPath(sourceEntry), CompressionLevel.Optimal);
+        var destinationEntry = destinationArchive.CreateEntry(newName ?? EntryPath(sourceEntry), CompressionLevel.Optimal);
         destinationEntry.LastWriteTime = sourceEntry.LastWriteTime;
         destinationEntry.ExternalAttributes = sourceEntry.ExternalAttributes;
         using var destination = destinationEntry.Open();
