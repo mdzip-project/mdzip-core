@@ -67,11 +67,14 @@ public class AssetParityTests
     [Fact]
     public void FindOrphanedAssets_RecognizesRawHtmlImgTagReferences()
     {
+        // The blank line ends the HTML block the <img> lines start; without it the Markdown image
+        // would be raw HTML text, not an image (CommonMark §4.6; core-js#11, mdzip-core#6).
         var archivePath = TestFixtureHelper.CreateTempArchive(new Dictionary<string, string>
         {
             ["index.md"] = """
             <img src="assets/sized.png" width="200">
             <img src='assets/single-quoted.png' />
+
             ![md](assets/markdown.png)
             """,
             ["assets/sized.png"] = "sized",

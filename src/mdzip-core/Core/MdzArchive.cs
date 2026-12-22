@@ -1740,33 +1740,72 @@ public static class MdzArchive
         @"\\(" + MarkdownEscapable + ")",
         RegexOptions.CultureInvariant);
 
-    private static IReadOnlyList<string> ExtractMarkdownImageReferences(string markdown)
+    private static IReadOnlyList<string> ExtractMarkdownImageReferences(string markdown) =>
+        FindImageReferences(markdown).Select(reference => reference.Target).ToList();
+
+    private static readonly Regex HtmlImagePattern = new(
+        @"<img\b[^>]*\ssrc\s*=\s*(?:""(?<dq>[^""]*)""|'(?<sq>[^']*)'|(?<uq>[^\s""'>]+))[^>]*>",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+    /// <summary>
+    /// Finds the images a Markdown document shows: Markdown images (<c>![alt](path "title")</c>)
+    /// and raw HTML <c>&lt;img src&gt;</c> tags, in source order. Image syntax in code (code spans,
+    /// fenced and indented code) isn't counted, nor is Markdown image syntax inside an HTML block,
+    /// where it's raw text; an <c>&lt;img src&gt;</c> inside an HTML block still is.
+    /// </summary>
+    /// <remarks>
+    /// <para>Targets are returned as written, unresolved and with no filtering by scheme or
+    /// existence: resolve each against the document's path, for example with
+    /// <see cref="ResolveLink(string, string, string, IMdzLinkHost?, string, string)"/> and
+    /// <c>use: "embed"</c>. Backslash escapes are removed from Markdown targets; HTML targets are
+    /// returned as they appear in the attribute.</para>
+    /// <para><see cref="MdzImageReference.TargetStart"/> and
+    /// <see cref="MdzImageReference.TargetLength"/> locate the target as written in
+    /// <paramref name="markdown"/> (UTF-16 offsets, inside any <c>&lt;...&gt;</c> or quotes), so a
+    /// caller can rewrite a target in place. Replace from the last reference to the first so that
+    /// earlier offsets stay valid.</para>
+    /// <para>Reference-style images (<c>![alt][id]</c>) are not yet included.</para>
+    /// </remarks>
+    /// <param name="markdown">The Markdown text of one document.</param>
+    public static IReadOnlyList<MdzImageReference> FindImageReferences(string markdown)
     {
-        var references = new List<string>();
-        foreach (Match match in MarkdownImagePattern.Matches(markdown))
+        ArgumentNullException.ThrowIfNull(markdown);
+        var masked = MarkdownCodeMask.Mask(markdown, MarkdownImagePattern);
+        var references = new List<MdzImageReference>();
+
+        foreach (Match match in MarkdownImagePattern.Matches(masked))
         {
-            var raw = match.Groups["angle"].Success ? match.Groups["angle"].Value : match.Groups["bare"].Value;
-            var target = MarkdownEscapePattern.Replace(raw, "$1").Trim();
+            var group = match.Groups["angle"].Success ? match.Groups["angle"] : match.Groups["bare"];
+            var (start, length) = TrimSpan(masked, group.Index, group.Length);
+            var target = MarkdownEscapePattern.Replace(masked.Substring(start, length), "$1");
             if (target.Length > 0)
-                references.Add(target);
+                references.Add(new MdzImageReference(MdzImageReferenceKind.Markdown, target, start, length));
         }
 
         // Raw HTML <img src> tags aren't part of the markdown image syntax above,
         // but authors use them for sizing/alignment control markdown can't express.
-        foreach (Match match in Regex.Matches(
-            markdown,
-            @"<img\b[^>]*\ssrc\s*=\s*(?:""(?<dq>[^""]*)""|'(?<sq>[^']*)'|(?<uq>[^\s""'>]+))[^>]*>",
-            RegexOptions.CultureInvariant | RegexOptions.IgnoreCase))
+        foreach (Match match in HtmlImagePattern.Matches(masked))
         {
-            var target = match.Groups["dq"].Success ? match.Groups["dq"].Value
-                : match.Groups["sq"].Success ? match.Groups["sq"].Value
-                : match.Groups["uq"].Value;
-            target = target.Trim();
-            if (target.Length > 0)
-                references.Add(target);
+            var group = match.Groups["dq"].Success ? match.Groups["dq"]
+                : match.Groups["sq"].Success ? match.Groups["sq"]
+                : match.Groups["uq"];
+            var (start, length) = TrimSpan(masked, group.Index, group.Length);
+            if (length > 0)
+                references.Add(new MdzImageReference(MdzImageReferenceKind.Html, masked.Substring(start, length), start, length));
         }
 
+        references.Sort((a, b) => a.TargetStart.CompareTo(b.TargetStart));
         return references;
+    }
+
+    private static (int Start, int Length) TrimSpan(string text, int start, int length)
+    {
+        var end = start + length;
+        while (start < end && char.IsWhiteSpace(text[start]))
+            start++;
+        while (end > start && char.IsWhiteSpace(text[end - 1]))
+            end--;
+        return (start, end - start);
     }
 
     private static bool HasUriScheme(string reference) =>
@@ -2295,6 +2334,27 @@ public sealed record PathTreeNode(
 /// <summary>
 /// One local file write to apply to an archive path.
 /// </summary>
+/// <summary>Whether an image reference is Markdown image syntax or an HTML <c>&lt;img&gt;</c> tag.</summary>
+public enum MdzImageReferenceKind
+{
+    /// <summary>A Markdown image: <c>![alt](path)</c>.</summary>
+    Markdown,
+
+    /// <summary>A raw HTML image: <c>&lt;img src="path"&gt;</c>.</summary>
+    Html,
+}
+
+/// <summary>An image a Markdown document shows, as found by <see cref="MdzArchive.FindImageReferences"/>.</summary>
+/// <param name="Kind">Markdown image syntax or an HTML <c>&lt;img&gt;</c> tag.</param>
+/// <param name="Target">The target, unresolved, with Markdown backslash escapes removed.</param>
+/// <param name="TargetStart">UTF-16 offset in the Markdown of the target as written.</param>
+/// <param name="TargetLength">Length of the target as written.</param>
+public sealed record MdzImageReference(
+    MdzImageReferenceKind Kind,
+    string Target,
+    int TargetStart,
+    int TargetLength);
+
 public sealed record ArchiveWriteSpec(string ArchivePath, string LocalPath);
 
 /// <summary>
