@@ -12,8 +12,16 @@ namespace MDZip.Core;
 /// </summary>
 public sealed class ValidationResult
 {
+    /// <summary>True when there are no <see cref="Errors"/>. Warnings don't make an archive invalid.</summary>
     public bool IsValid { get; init; }
+
+    /// <summary>
+    /// Problems that make the archive non-conforming, most starting with a stable code such as
+    /// <c>ERR_ENTRYPOINT_MISSING:</c> (see <see cref="MdzSpec.ErrorCode"/>).
+    /// </summary>
     public IReadOnlyList<string> Errors { get; init; } = [];
+
+    /// <summary>Findings that don't make the archive invalid, such as a missing image or ignored manifest field.</summary>
     public IReadOnlyList<string> Warnings { get; init; } = [];
 }
 
@@ -622,7 +630,7 @@ public static class MdzArchive
 
     /// <summary>
     /// Symbolic link entries (and other special files) in the archive. They are not listed, can't be
-    /// read and are never followed (§4, §13.1); <see cref="Validate"/> reports them. Mutations keep them
+    /// read and are never followed (§4, §13.1); <see cref="Validate(string)"/> reports them. Mutations keep them
     /// unless <c>dropSpecialFiles</c> is set.
     /// </summary>
     public static IReadOnlyList<string> ListSpecialFiles(string archivePath)
@@ -720,7 +728,7 @@ public static class MdzArchive
     /// Throws <c>ERR_MANIFEST_INVALID</c> for an unreadable manifest and the matching error for an
     /// invalid critical field (<c>spec</c>, <c>spec.version</c>, <c>mode</c>, <c>entryPoint</c>).
     /// Descriptive fields with a wrong type or value are ignored — left out of the result and reported
-    /// by <see cref="Validate"/>. Unknown top-level fields are kept in
+    /// by <see cref="Validate(string)"/>. Unknown top-level fields are kept in
     /// <see cref="Manifest.AdditionalFields"/>.
     /// </remarks>
     public static Manifest? ReadManifest(string archivePath)
@@ -2574,6 +2582,9 @@ public sealed record MdzReference(
     int TargetStart,
     int TargetLength);
 
+/// <summary>One file to write into an archive, for <see cref="MdzArchive.UpdateFiles"/>.</summary>
+/// <param name="ArchivePath">The entry's path inside the archive, <c>/</c>-separated.</param>
+/// <param name="LocalPath">The local file whose bytes are written.</param>
 public sealed record ArchiveWriteSpec(string ArchivePath, string LocalPath);
 
 /// <summary>
@@ -2600,17 +2611,51 @@ public sealed record MdzSelectedFile(
 /// <summary>
 /// Packaging controls for rich archive builds.
 /// </summary>
+/// <remarks>
+/// When <see cref="MapFiles"/> or any of the metadata options (<see cref="Title"/> to
+/// <see cref="DocVersion"/>) is set, the manifest is generated from them and an input
+/// <c>manifest.json</c> is skipped. Otherwise the input's own <c>manifest.json</c> is used, or a
+/// minimal one.
+/// </remarks>
 public sealed class MdzPackOptions
 {
+    /// <summary>
+    /// When no entry point resolves, generate an <c>index.md</c> listing the Markdown files and make it
+    /// the entry point.
+    /// </summary>
     public bool CreateIndex { get; set; }
+
+    /// <summary>
+    /// Rename input paths that break the spec's path rules instead of skipping them, and record each
+    /// Markdown file's original path and a title in the manifest's <c>files</c> list.
+    /// </summary>
     public bool MapFiles { get; set; }
+
+    /// <summary>
+    /// Glob patterns an input path must match to be included (<c>*</c> within a folder, <c>**</c>
+    /// across folders, <c>?</c> one character). Default: everything.
+    /// </summary>
     public List<string> Filters { get; set; } = ["**/*", "*"];
+
+    /// <summary>The manifest <c>title</c>. Default: the root name passed to the build.</summary>
     public string? Title { get; set; }
+
+    /// <summary>The manifest <c>mode</c>: <c>document</c> or <c>project</c>. Default: <c>document</c>.</summary>
     public string? Mode { get; set; }
+
+    /// <summary>The manifest <c>entryPoint</c>: the archive path of the main Markdown file.</summary>
     public string? EntryPoint { get; set; }
+
+    /// <summary>The manifest <c>language</c>, a BCP 47 tag such as <c>en</c>.</summary>
     public string? Language { get; set; }
+
+    /// <summary>The author's name, written as the manifest's <c>author.name</c>.</summary>
     public string? Author { get; set; }
+
+    /// <summary>The manifest <c>description</c>.</summary>
     public string? Description { get; set; }
+
+    /// <summary>The document's own version, written as the manifest's <c>version</c>.</summary>
     public string? DocVersion { get; set; }
 }
 
@@ -2639,7 +2684,13 @@ public sealed record MdzPackBuildResult(
 /// </summary>
 public sealed class MdzOrphanedAssetsOptions
 {
+    /// <summary>
+    /// Which Markdown files count as using images: <c>entrypoint</c> (default) scans only the entry
+    /// point; <c>all-markdown</c> scans every Markdown file.
+    /// </summary>
     public string ScanMode { get; set; } = "entrypoint";
+
+    /// <summary>The document to scan in <c>entrypoint</c> mode. Default: the archive's resolved entry point.</summary>
     public string? EntryPoint { get; set; }
 }
 
@@ -2661,9 +2712,6 @@ public sealed record MdzOrphanedAssetsResult(
     IReadOnlyList<string> OrphanedAssetPaths,
     IReadOnlyList<MdzOrphanedAssetReferenceIssue> UnresolvedReferences);
 
-/// <summary>
-/// Options for opening an archive as a workspace.
-/// </summary>
 /// <summary>Controls for <see cref="MdzArchive.Validate(string, MdzValidateOptions?)"/>.</summary>
 public sealed class MdzValidateOptions
 {
@@ -2675,9 +2723,15 @@ public sealed class MdzValidateOptions
     public bool CheckImages { get; set; } = true;
 }
 
+/// <summary>
+/// Options for opening an archive as a workspace.
+/// </summary>
 public sealed class MdzOpenWorkspaceOptions
 {
+    /// <summary>Also run <see cref="MdzArchive.FindOrphanedAssets"/> and fill <see cref="MdzWorkspace.OrphanedAssets"/>.</summary>
     public bool IncludeOrphanedAssetAnalysis { get; set; }
+
+    /// <summary>The orphan analysis's <see cref="MdzOrphanedAssetsOptions.ScanMode"/>: <c>entrypoint</c> (default) or <c>all-markdown</c>.</summary>
     public string OrphanedAssetScanMode { get; set; } = "entrypoint";
 }
 
@@ -2720,9 +2774,18 @@ public sealed record MdzWorkspace(
 /// </summary>
 public sealed class MdzBuildWorkspaceOptions
 {
+    /// <summary>A name for the build, used as the title when nothing else gives one. Default: the title, or "MDZip Workspace".</summary>
     public string? RootName { get; set; }
+
+    /// <summary>Manifest metadata to apply over the workspace's manifest; fields left null are kept.</summary>
     public ManifestEditableMetadata? Metadata { get; set; }
+
+    /// <summary>The manifest <c>title</c>. Default: the workspace's title.</summary>
     public string? Title { get; set; }
+
+    /// <summary>The manifest <c>mode</c>. Default: the workspace's mode.</summary>
     public string? Mode { get; set; }
+
+    /// <summary>The manifest <c>entryPoint</c>. Default: the workspace's entry point, else its first document.</summary>
     public string? EntryPoint { get; set; }
 }

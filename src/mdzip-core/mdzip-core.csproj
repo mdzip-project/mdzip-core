@@ -20,6 +20,9 @@
     <PackageVersion>$(Version)</PackageVersion>
 
     <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
+
+    <!-- Ship the /// comments in the package so IntelliSense shows them (mdzip-core#5). -->
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
   </PropertyGroup>
 
   <ItemGroup>

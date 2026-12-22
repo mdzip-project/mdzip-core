@@ -127,9 +127,11 @@ public sealed class Manifest
 /// </summary>
 public sealed class ManifestSpec
 {
+    /// <summary>The specification's name, <c>mdzip-spec</c>.</summary>
     [JsonPropertyName("name")]
     public string? Name { get; set; }
 
+    /// <summary>The specification version the archive was written for, such as <c>1.2.2</c>.</summary>
     [JsonPropertyName("version")]
     public string? Version { get; set; }
 }
@@ -139,9 +141,11 @@ public sealed class ManifestSpec
 /// </summary>
 public sealed class ManifestProducer
 {
+    /// <summary>The application that wrote the archive.</summary>
     [JsonPropertyName("application")]
     public ManifestAgent? Application { get; set; }
 
+    /// <summary>The MDZip core library the application used, if any.</summary>
     [JsonPropertyName("core")]
     public ManifestAgent? Core { get; set; }
 }
@@ -151,12 +155,15 @@ public sealed class ManifestProducer
 /// </summary>
 public sealed class ManifestAgent
 {
+    /// <summary>The application's or library's name.</summary>
     [JsonPropertyName("name")]
     public string? Name { get; set; }
 
+    /// <summary>Its version.</summary>
     [JsonPropertyName("version")]
     public string? Version { get; set; }
 
+    /// <summary>A URL for it, such as its home page or repository.</summary>
     [JsonPropertyName("url")]
     public string? Url { get; set; }
 }
@@ -166,12 +173,15 @@ public sealed class ManifestAgent
 /// </summary>
 public sealed class ManifestAuthor
 {
+    /// <summary>The author's name.</summary>
     [JsonPropertyName("name")]
     public string? Name { get; set; }
 
+    /// <summary>The author's email address.</summary>
     [JsonPropertyName("email")]
     public string? Email { get; set; }
 
+    /// <summary>A URL for the author.</summary>
     [JsonPropertyName("url")]
     public string? Url { get; set; }
 }
@@ -205,33 +215,43 @@ public sealed class ManifestFile
 /// </summary>
 public sealed class ManifestEditableMetadata
 {
+    /// <summary>The document's title.</summary>
     [JsonPropertyName("title")]
     public string? Title { get; set; }
 
+    /// <summary>The document's author.</summary>
     [JsonPropertyName("author")]
     public ManifestAuthor? Author { get; set; }
 
+    /// <summary>A short plain-text description.</summary>
     [JsonPropertyName("description")]
     public string? Description { get; set; }
 
+    /// <summary>Keywords or tags.</summary>
     [JsonPropertyName("keywords")]
     public List<string>? Keywords { get; set; }
 
+    /// <summary>The document's language, a BCP 47 tag such as <c>en</c>.</summary>
     [JsonPropertyName("language")]
     public string? Language { get; set; }
 
+    /// <summary>An SPDX license identifier, or a URL to the license text.</summary>
     [JsonPropertyName("license")]
     public string? License { get; set; }
 
+    /// <summary>The document's own version.</summary>
     [JsonPropertyName("version")]
     public string? Version { get; set; }
 
+    /// <summary>Archive path of a cover image.</summary>
     [JsonPropertyName("cover")]
     public string? Cover { get; set; }
 
+    /// <summary><c>document</c> or <c>project</c>.</summary>
     [JsonPropertyName("mode")]
     public string? Mode { get; set; }
 
+    /// <summary>Archive path of the main Markdown file.</summary>
     [JsonPropertyName("entryPoint")]
     public string? EntryPoint { get; set; }
 }
@@ -241,24 +261,31 @@ public sealed class ManifestEditableMetadata
 /// </summary>
 public sealed class ManifestReservedFields
 {
+    /// <summary>The manifest's <c>spec</c> block.</summary>
     [JsonPropertyName("spec")]
     public ManifestSpec? Spec { get; set; }
 
+    /// <summary>The manifest's <c>producer</c> block.</summary>
     [JsonPropertyName("producer")]
     public ManifestProducer? Producer { get; set; }
 
+    /// <summary>When the document was created, ISO 8601.</summary>
     [JsonPropertyName("created")]
     public string? Created { get; set; }
 
+    /// <summary>When the document was last modified, ISO 8601.</summary>
     [JsonPropertyName("modified")]
     public string? Modified { get; set; }
 
+    /// <summary>Archive path of the main Markdown file.</summary>
     [JsonPropertyName("entryPoint")]
     public string? EntryPoint { get; set; }
 
+    /// <summary><c>document</c> or <c>project</c>.</summary>
     [JsonPropertyName("mode")]
     public string? Mode { get; set; }
 
+    /// <summary>The manifest's <c>files</c> mapping list.</summary>
     [JsonPropertyName("files")]
     public List<ManifestFile>? Files { get; set; }
 }
@@ -275,7 +302,10 @@ public sealed record ManifestMetadataSplit(
 /// </summary>
 public sealed class ManifestUpdateOptions
 {
+    /// <summary>Set <c>created</c> to now when the manifest has none. Default <see langword="true"/>.</summary>
     public bool SetCreatedIfMissing { get; set; } = true;
+
+    /// <summary>Set <c>modified</c> to now. Default <see langword="true"/>.</summary>
     public bool RefreshModified { get; set; } = true;
 }
 
