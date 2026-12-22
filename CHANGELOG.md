@@ -3,6 +3,16 @@
 ## [Unreleased]
 
 ### Added
+- Open an archive once (mdzip-core#11): `MdzArchive.Open(path)`, `Open(bytes)` and
+  `Open(stream, leaveOpen = false)` return a disposable `MdzArchive` with the read and check
+  methods as instance methods, without the path: `List`, `ListDetailed`, `ListSpecialFiles`,
+  `BuildPathTree`, `HasEntry`, `FindEntry`, `FindCaseOnlyMatch`, `ReadManifest`,
+  `ResolveEntryPoint(Strict)`, `ResolveMode`, `ResolveLink`, `ReadText`, `ReadBytes`, `ReadBase64`,
+  `ReadDataUri`, `FindOrphanedAssets`, `OpenWorkspace`, `Validate` and `Extract`. Opening runs the
+  same container checks and resource limits as every static call, which now go through it. A
+  stream that can't seek is read into memory first. Archives in memory (an upload, a download, a
+  database blob) no longer need a temporary file. Methods that change an archive stay static.
+  `MdzArchive` is now a sealed class rather than a static class; code that calls it needs no change.
 - `MdzArchive.MoveFile(archivePath, oldPath, newPath)`: moves (renames) a file inside an archive in
   one atomic rewrite (mdzip-core#12). The manifest's `entryPoint`, `cover` and `files[].path` follow
   the file when they name it, so moving the main document keeps it the main document. The entry
