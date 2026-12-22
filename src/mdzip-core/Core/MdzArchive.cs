@@ -1078,7 +1078,8 @@ public static class MdzArchive
     public static MdzWorkspace OpenWorkspace(string archivePath, MdzOpenWorkspaceOptions? options = null)
     {
         options ??= new MdzOpenWorkspaceOptions();
-        var validation = Validate(archivePath);
+        // Without the image check, which would read every document; the workspace stays lazy.
+        var validation = Validate(archivePath, new MdzValidateOptions { CheckImages = false });
         var manifest = ReadManifest(archivePath);
         var mode = ResolveMode(archivePath);
         var entryPoint = ResolveEntryPoint(archivePath);
@@ -1290,11 +1291,18 @@ public static class MdzArchive
     /// Errors: an unreadable or encrypted ZIP, unsupported compression, duplicate or conflicting entry
     /// names (§4, §5.4), invalid entry paths, an unreadable manifest or invalid critical field (§6.4), and
     /// an entry point that can't be resolved (§5.5). Warnings: symbolic link entries, which are skipped
-    /// (§13.1); ignored descriptive manifest fields and duplicate members; a missing <c>cover</c>; and
-    /// missing version metadata.
+    /// (§13.1); ignored descriptive manifest fields and duplicate members; a missing <c>cover</c>;
+    /// missing version metadata; and, unless <see cref="MdzValidateOptions.CheckImages"/> is false,
+    /// each image a Markdown document uses that isn't in the archive.
     /// </remarks>
-    public static ValidationResult Validate(string archivePath)
+    public static ValidationResult Validate(string archivePath) => Validate(archivePath, null);
+
+    /// <inheritdoc cref="Validate(string)"/>
+    /// <param name="archivePath">The archive file.</param>
+    /// <param name="options">Validation controls; <see langword="null"/> for the defaults.</param>
+    public static ValidationResult Validate(string archivePath, MdzValidateOptions? options)
     {
+        options ??= new MdzValidateOptions();
         var errors = new List<string>();
         var warnings = new List<string>();
 
@@ -1372,6 +1380,9 @@ public static class MdzArchive
                 }
                 errors.Add(message);
             }
+
+            if (options.CheckImages)
+                warnings.AddRange(MissingImageWarnings(archive));
         }
 
         return new ValidationResult
@@ -1380,6 +1391,65 @@ public static class MdzArchive
             Errors = errors,
             Warnings = warnings,
         };
+    }
+
+    /// <summary>
+    /// Images a Markdown document uses (<c>![](…)</c> and <c>&lt;img src&gt;</c>) that aren't in the
+    /// archive (mdzip-core#4). A warning, not an error: the spec doesn't make a broken image
+    /// non-conforming, but it's the most common producer mistake. Web and <c>data:</c> images, and
+    /// paths that leave the archive, are not checked. Same text as core-js's validate().
+    /// </summary>
+    private static List<string> MissingImageWarnings(ZipArchive archive)
+    {
+        var warnings = new List<string>();
+        var paths = FileEntries(archive).Select(EntryPath).ToList();
+        var host = new SingleArchiveLinkHost(paths);
+
+        foreach (var entry in FileEntries(archive)
+                     .Where(e => IsMarkdownPath(EntryPath(e)))
+                     .OrderBy(EntryPath, StringComparer.Ordinal))
+        {
+            var document = EntryPath(entry);
+            string markdown;
+            try
+            {
+                markdown = ReadEntryText(entry);
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException or IOException)
+            {
+                continue;
+            }
+
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var reference in FindImageReferences(markdown))
+            {
+                var target = reference.Target;
+                if (!seen.Add(target))
+                    continue;
+
+                var resolved = MdzLinks.ResolveLink(new MdzArchiveLinkSource("archive.mdz", document), target, host, use: "embed");
+                if (resolved.Kind != "unresolved" || resolved.Reason != "not-found")
+                    continue;
+
+                var message = $"{document} uses image \"{target}\", which is not in the archive.";
+                try
+                {
+                    var wanted = MdzSpec.Nfc(ResolveArchiveRelativePath(document, target));
+                    var near = paths.FirstOrDefault(path =>
+                        MdzSpec.Nfc(path).Equals(wanted, StringComparison.OrdinalIgnoreCase)
+                        && !MdzSpec.SamePath(path, wanted));
+                    if (near is not null)
+                        message += $" (Did you mean \"{near}\"? Paths are case-sensitive.)";
+                }
+                catch (InvalidOperationException)
+                {
+                    // Not a path inside the archive: no suggestion.
+                }
+                warnings.Add(message);
+            }
+        }
+
+        return warnings;
     }
 
     /// <summary>
@@ -2445,6 +2515,17 @@ public sealed record MdzOrphanedAssetsResult(
 /// <summary>
 /// Options for opening an archive as a workspace.
 /// </summary>
+/// <summary>Controls for <see cref="MdzArchive.Validate(string, MdzValidateOptions?)"/>.</summary>
+public sealed class MdzValidateOptions
+{
+    /// <summary>
+    /// Also check that every image a Markdown document uses is in the archive (a warning per
+    /// missing image). This reads every Markdown file, so it costs time on large archives.
+    /// Default <see langword="true"/>. <see cref="MdzArchive.OpenWorkspace"/> skips it.
+    /// </summary>
+    public bool CheckImages { get; set; } = true;
+}
+
 public sealed class MdzOpenWorkspaceOptions
 {
     public bool IncludeOrphanedAssetAnalysis { get; set; }
