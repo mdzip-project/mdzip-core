@@ -1834,13 +1834,18 @@ public static class MdzArchive
     /// <paramref name="markdown"/> (UTF-16 offsets, inside any <c>&lt;...&gt;</c> or quotes), so a
     /// caller can rewrite a target in place. Replace from the last reference to the first so that
     /// earlier offsets stay valid.</para>
-    /// <para>Reference-style images (<c>![alt][id]</c>) are not yet included.</para>
+    /// <para>A reference-style image (<c>![alt][id]</c>, <c>![alt][]</c> or <c>![alt]</c>) is
+    /// returned as its link reference definition (<c>[id]: path "title"</c>), with
+    /// <see cref="MdzImageReferenceKind.ReferenceDefinition"/> and the span of the definition's
+    /// destination, once per definition however many images use it. Rewriting that span changes
+    /// every image (and any link) that uses the label. A definition no image uses isn't
+    /// returned.</para>
     /// </remarks>
     /// <param name="markdown">The Markdown text of one document.</param>
     public static IReadOnlyList<MdzImageReference> FindImageReferences(string markdown)
     {
         ArgumentNullException.ThrowIfNull(markdown);
-        var masked = MarkdownCodeMask.Mask(markdown, MarkdownImagePattern);
+        var masked = MarkdownCodeMask.Mask(markdown, RawInHtmlBlockPattern);
         var references = new List<MdzImageReference>();
 
         foreach (Match match in MarkdownImagePattern.Matches(masked))
@@ -1864,9 +1869,94 @@ public static class MdzArchive
                 references.Add(new MdzImageReference(MdzImageReferenceKind.Html, masked.Substring(start, length), start, length));
         }
 
+        references.AddRange(FindReferenceDefinitionImages(masked));
+
         references.Sort((a, b) => a.TargetStart.CompareTo(b.TargetStart));
         return references;
     }
+
+    // A reference-style image: ![alt][label], ![alt][] (collapsed) or ![alt] (shortcut), not
+    // followed by "(" (an inline image) or, for the shortcut form, by "[" (CommonMark §6.3, §4.7).
+    private static readonly Regex ReferenceImagePattern = new(
+        @"!\[(?<alt>(?:\\.|[^\]\\])*)\](?:\[(?<label>(?:\\.|[^\]\[\\])*)\]|(?![\[(]))",
+        RegexOptions.CultureInvariant);
+
+    // A link reference definition: [label]: destination "optional title", on its own lines, indented
+    // at most three spaces. The destination may start on the next line, and so may the title.
+    private static readonly Regex ReferenceDefinitionPattern = new(
+        @"^ {0,3}\[(?<label>(?:\\.|[^\]\[\\])+)\]:[ \t]*(?:\r?\n[ \t]*)?"
+        + @"(?:<(?<angle>(?:\\" + MarkdownEscapable + @"|[^<>\n\\]|\\)*)>"
+        + @"|(?<bare>(?!<)(?:\\" + MarkdownEscapable + @"|\\(?!" + MarkdownEscapable + @")|[^\s\p{Cc}()\\]|\((?<depth>)|\)(?<-depth>))+(?(depth)(?!))))"
+        + @"(?:(?:[ \t]+|[ \t]*\r?\n[ \t]*)(?:""(?:\\.|[^""\\])*""|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\)))?"
+        + @"[ \t]*(?=\r?\n|\z)",
+        RegexOptions.CultureInvariant | RegexOptions.Multiline);
+
+    // Lines a reference definition may follow: blank (code is blanked by the mask), an ATX heading
+    // or a thematic break. After a paragraph line it is paragraph text (CommonMark §4.7).
+    private static readonly Regex DefinitionMayFollowPattern = new(
+        @"^(?:[ \t]*|[ ]{0,3}#{1,6}(?:[ \t].*)?|[ ]{0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,}))\r?$",
+        RegexOptions.CultureInvariant);
+
+    // Markdown image syntax and definitions inside an HTML block are raw HTML text.
+    private static readonly Regex RawInHtmlBlockPattern = new(
+        MarkdownImagePattern + "|" + ReferenceImagePattern + "|" + ReferenceDefinitionPattern,
+        RegexOptions.CultureInvariant | RegexOptions.Multiline);
+
+    /// <summary>
+    /// The destinations of link reference definitions that a reference-style image uses, once per
+    /// definition. The first definition of a label wins; footnote labels (<c>[^1]</c>) are skipped.
+    /// </summary>
+    private static IEnumerable<MdzImageReference> FindReferenceDefinitionImages(string masked)
+    {
+        var definitions = new Dictionary<string, MdzImageReference>(StringComparer.Ordinal);
+        var lastDefinitionEnd = -1;
+        foreach (Match match in ReferenceDefinitionPattern.Matches(masked))
+        {
+            var lineStart = match.Index;
+            if (lineStart > 0)
+            {
+                var previousEnd = lineStart - 1; // the '\n' ending the previous line
+                var previousStart = masked.LastIndexOf('\n', Math.Max(previousEnd - 1, 0)) + 1;
+                if (previousEnd > 0 && masked[previousEnd - 1] == '\r')
+                    previousEnd--;
+                var previous = previousStart <= previousEnd ? masked[previousStart..previousEnd] : string.Empty;
+                var followsDefinition = lastDefinitionEnd >= 0 && previousStart <= lastDefinitionEnd && lastDefinitionEnd <= lineStart;
+                if (!followsDefinition && !DefinitionMayFollowPattern.IsMatch(previous))
+                    continue;
+            }
+            lastDefinitionEnd = match.Index + match.Length;
+
+            var label = match.Groups["label"].Value;
+            if (label.StartsWith('^'))
+                continue;
+            var key = NormaliseReferenceLabel(label);
+            if (key.Length == 0 || definitions.ContainsKey(key))
+                continue;
+
+            var group = match.Groups["angle"].Success ? match.Groups["angle"] : match.Groups["bare"];
+            var (start, length) = TrimSpan(masked, group.Index, group.Length);
+            var target = MarkdownEscapePattern.Replace(masked.Substring(start, length), "$1");
+            definitions[key] = new MdzImageReference(MdzImageReferenceKind.ReferenceDefinition, target, start, length);
+        }
+
+        if (definitions.Count == 0)
+            yield break;
+
+        var used = new HashSet<string>(StringComparer.Ordinal);
+        foreach (Match match in ReferenceImagePattern.Matches(masked))
+        {
+            var label = match.Groups["label"].Success && match.Groups["label"].Value.Length > 0
+                ? match.Groups["label"].Value
+                : match.Groups["alt"].Value;
+            var key = NormaliseReferenceLabel(label);
+            if (used.Add(key) && definitions.TryGetValue(key, out var definition) && definition.Target.Length > 0)
+                yield return definition;
+        }
+    }
+
+    // Labels match case-insensitively with runs of whitespace collapsed (CommonMark §4.7).
+    private static string NormaliseReferenceLabel(string label) =>
+        Regex.Replace(label.Trim(), @"\s+", " ").ToUpperInvariant().ToLowerInvariant();
 
     private static (int Start, int Length) TrimSpan(string text, int start, int length)
     {
@@ -2404,7 +2494,7 @@ public sealed record PathTreeNode(
 /// <summary>
 /// One local file write to apply to an archive path.
 /// </summary>
-/// <summary>Whether an image reference is Markdown image syntax or an HTML <c>&lt;img&gt;</c> tag.</summary>
+/// <summary>How an image reference is written: Markdown image syntax, an HTML <c>&lt;img&gt;</c> tag, or a reference definition.</summary>
 public enum MdzImageReferenceKind
 {
     /// <summary>A Markdown image: <c>![alt](path)</c>.</summary>
@@ -2412,10 +2502,16 @@ public enum MdzImageReferenceKind
 
     /// <summary>A raw HTML image: <c>&lt;img src="path"&gt;</c>.</summary>
     Html,
+
+    /// <summary>
+    /// The link reference definition (<c>[id]: path</c>) that a reference-style image
+    /// (<c>![alt][id]</c>) uses; the target and span are the definition's destination.
+    /// </summary>
+    ReferenceDefinition,
 }
 
 /// <summary>An image a Markdown document shows, as found by <see cref="MdzArchive.FindImageReferences"/>.</summary>
-/// <param name="Kind">Markdown image syntax or an HTML <c>&lt;img&gt;</c> tag.</param>
+/// <param name="Kind">Markdown image syntax, an HTML <c>&lt;img&gt;</c> tag, or the reference definition a reference-style image uses.</param>
 /// <param name="Target">The target, unresolved, with Markdown backslash escapes removed.</param>
 /// <param name="TargetStart">UTF-16 offset in the Markdown of the target as written.</param>
 /// <param name="TargetLength">Length of the target as written.</param>

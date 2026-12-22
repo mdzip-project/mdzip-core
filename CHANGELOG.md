@@ -4,10 +4,17 @@
 
 ### Added
 - `MdzArchive.FindImageReferences(markdown)`: the images a Markdown document shows, as
-  `MdzImageReference` records in source order, each with its `Kind` (`Markdown` or `Html`), its
+  `MdzImageReference` records in source order, each with its `Kind` (`Markdown`, `Html` or `ReferenceDefinition`), its
   `Target` and the target's position as written (`TargetStart`, `TargetLength`), so a caller can
-  rewrite targets in place. It's the scanner `FindOrphanedAssets` uses. Reference-style images
-  (`![alt][id]`) aren't included yet.
+  rewrite targets in place. It's the scanner `FindOrphanedAssets` uses. A reference-style image
+  (`![alt][id]`, `![alt][]` or `![alt]`) is returned as the link reference definition it uses
+  (`[id]: path "title"`), with `Kind` `ReferenceDefinition` and the span of the definition's
+  destination, once per definition. Definitions follow CommonMark: labels match
+  case-insensitively, the first definition wins, a definition can't interrupt a paragraph, and
+  footnotes (`[^1]:`) are skipped.
+- `FindOrphanedAssets` and `Validate` count reference-style images, so an image used only through
+  a reference definition is no longer reported as orphaned, and a missing one is reported. Core-js
+  doesn't read reference-style images yet.
 - `Validate` warns about each image a Markdown document uses that isn't in the archive
   (mdzip-core#4), for example `index.md uses image "images/gone.png", which is not in the
   archive.`, with a "Did you mean …?" suggestion when only the letter case differs. Once per image
