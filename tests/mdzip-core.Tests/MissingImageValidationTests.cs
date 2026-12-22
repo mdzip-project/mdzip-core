@@ -77,6 +77,17 @@ public class MissingImageValidationTests
     }
 
     [Fact]
+    public void MissingReferenceStyleImage_IsReported_ByItsDefinition()
+    {
+        var result = ValidateEntries(new()
+        {
+            ["index.md"] = "![Logo][logo] ![Logo again][logo]\n\n[logo]: images/logo.png\n",
+        });
+
+        Assert.Equal(["index.md uses image \"images/logo.png\", which is not in the archive."], result.Warnings);
+    }
+
+    [Fact]
     public void CheckImagesFalse_AndOpenWorkspace_SkipTheImageCheck()
     {
         var entries = new Dictionary<string, string>

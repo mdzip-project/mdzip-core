@@ -133,6 +133,102 @@ public class ImageReferenceTests
     }
 
     [Fact]
+    public void ReferenceStyleImages_ReturnTheirDefinitions_OncePerDefinition()
+    {
+        var markdown = string.Join("\n",
+            "# Doc",
+            "",
+            "![Full][shot] and ![Again][SHOT] and ![Collapsed][] and ![shortcut]",
+            "",
+            "A [plain link][unused] is not an image.",
+            "",
+            "[shot]: images/shot.png \"A shot\"",
+            "[collapsed]: <images/my photo.png>",
+            "[Shortcut]:",
+            "  images/short\\(1\\).png",
+            "  'Title on the next line'",
+            "[unused]: images/unused.png");
+
+        var references = MdzArchive.FindImageReferences(markdown);
+
+        Assert.All(references, reference => Assert.Equal(MdzImageReferenceKind.ReferenceDefinition, reference.Kind));
+        Assert.Equal(["images/shot.png", "images/my photo.png", "images/short(1).png"], references.Select(r => r.Target));
+        Assert.Equal(
+            ["images/shot.png", "images/my photo.png", "images/short\\(1\\).png"],
+            references.Select(r => markdown.Substring(r.TargetStart, r.TargetLength)));
+    }
+
+    [Theory]
+    // The first definition of a label wins.
+    [InlineData("![a][x]\n\n[x]: first.png\n[x]: second.png", "first.png")]
+    // Labels match case-insensitively, with whitespace collapsed.
+    [InlineData("![a][My   Label]\n\n[my label]: label.png", "label.png")]
+    // Indented up to three spaces; CRLF line endings.
+    [InlineData("![a][x]\r\n\r\n   [x]: crlf.png\r\n", "crlf.png")]
+    // After a heading, no blank line is needed.
+    [InlineData("## Images\n[x]: heading.png\n\n![a][x]", "heading.png")]
+    public void ReferenceDefinitions_FollowCommonMark(string markdown, string expected)
+    {
+        Assert.Equal([expected], Targets(markdown));
+    }
+
+    [Theory]
+    // No definition for the label.
+    [InlineData("![a][missing]")]
+    // A definition can't interrupt a paragraph.
+    [InlineData("![a][x]\nText\n[x]: para.png")]
+    // Four spaces is indented code.
+    [InlineData("![a][x]\n\n    [x]: code.png")]
+    // Definitions and images in code are ignored.
+    [InlineData("`![a][x]`\n\n[x]: inline.png")]
+    [InlineData("![a][x]\n\n```\n[x]: fenced.png\n```")]
+    // Footnotes aren't reference definitions.
+    [InlineData("![a][^1]\n\n[^1]: note.png")]
+    // Text after the destination makes it not a definition.
+    [InlineData("![a][x]\n\n[x]: x.png trailing")]
+    // Inside an HTML block, both are raw HTML.
+    [InlineData("<div>\n![a][x]\n[x]: html.png\n</div>")]
+    public void NotAReferenceStyleImage(string markdown)
+    {
+        Assert.Empty(Targets(markdown));
+    }
+
+    [Fact]
+    public void ReferenceDefinitionSpan_RewritesEveryImageThatUsesIt()
+    {
+        var markdown = "![One][logo] ![Two][logo]\n\n[logo]: images/logo.png\n";
+
+        var reference = Assert.Single(MdzArchive.FindImageReferences(markdown));
+        var rewritten = markdown[..reference.TargetStart] + "https://example.test/logo.png"
+            + markdown[(reference.TargetStart + reference.TargetLength)..];
+
+        Assert.Equal("![One][logo] ![Two][logo]\n\n[logo]: https://example.test/logo.png\n", rewritten);
+    }
+
+    [Fact]
+    public void FindOrphanedAssets_CountsReferenceStyleImages()
+    {
+        var archivePath = TestFixtureHelper.CreateTempArchive(new Dictionary<string, string>
+        {
+            ["manifest.json"] = """{ "spec": { "version": "1.2.0" }, "entryPoint": "index.md" }""",
+            ["index.md"] = "![Logo][logo]\n\n[logo]: images/logo.png\n",
+            ["images/logo.png"] = "1",
+        });
+
+        try
+        {
+            var result = MdzArchive.FindOrphanedAssets(archivePath);
+
+            Assert.Equal(["images/logo.png"], result.ReferencedAssetPaths);
+            Assert.Empty(result.OrphanedAssetPaths);
+        }
+        finally
+        {
+            File.Delete(archivePath);
+        }
+    }
+
+    [Fact]
     public void FindOrphanedAssets_IgnoresCode_ButStillReportsActualMissingImages()
     {
         var archivePath = TestFixtureHelper.CreateTempArchive(new Dictionary<string, string>
