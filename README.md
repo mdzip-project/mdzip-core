@@ -74,7 +74,7 @@ Read:
 - `ResolveMode(archivePath)` → `"document"` or `"project"`
 - `ReadManifest(archivePath)`
 - `ReadText(archivePath, entryPath)`, `ReadBytes(...)`, `ReadBase64(...)`, `ReadDataUri(archivePath, entryPath, fallbackMime = null)`
-- `List(archivePath)`, `ListDetailed(archivePath)`, `ListSpecialFiles(archivePath)`, `BuildPathTree(...)`
+- `List(archivePath)` (files), `ListDetailed(archivePath)` (files and stored folder entries, `IsDirectory` set, paths ending in `/`), `ListSpecialFiles(archivePath)`, `BuildPathTree(...)`
 - `HasEntry(archivePath, entryPath)`, `FindEntry(...)`, `FindCaseOnlyMatch(...)`
 - `ResolveLink(archivePath, document, link, host = null, archiveHostPath = "archive.mdz", use = "navigate")` (see below)
 - `FindReferences(markdown)` → the images and links in a document's Markdown, each with its target's position, so it can be rewritten in place
