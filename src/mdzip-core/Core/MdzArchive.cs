@@ -1421,7 +1421,7 @@ public static class MdzArchive
             }
 
             var seen = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var reference in FindImageReferences(markdown))
+            foreach (var reference in FindReferences(markdown).Where(r => r.IsImage))
             {
                 var target = reference.Target;
                 if (!seen.Add(target))
@@ -1793,17 +1793,30 @@ public static class MdzArchive
     // ASCII punctuation: the characters CommonMark lets a backslash escape.
     private const string MarkdownEscapable = @"[!-/:-@\[-`{-~]";
 
-    // A markdown image: ![alt](destination "optional title").
+    // An inline destination and optional title: (destination "title").
     // The destination is either <...> (any characters but <, > and line breaks) or bare: no
     // spaces or control characters, with brackets either balanced, as in photo (1).png, or
     // backslash-escaped, as in photo \(1.png (CommonMark §6.3). The balancing group `depth`
     // counts open brackets; an unmatched ")" ends the destination.
-    private static readonly Regex MarkdownImagePattern = new(
-        @"!\[[^\]]*\]\(\s*"
+    private const string InlineDestination =
+        @"\(\s*"
         + @"(?:<(?<angle>(?:\\" + MarkdownEscapable + @"|[^<>\n\\]|\\)*)>"
         + @"|(?<bare>(?:\\" + MarkdownEscapable + @"|\\(?!" + MarkdownEscapable + @")|[^\s\p{Cc}()\\]|\((?<depth>)|\)(?<-depth>))+(?(depth)(?!))))"
         + @"(?:\s+(?:""(?:\\.|[^""\\])*""|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\)))?"
-        + @"\s*\)",
+        + @"\s*\)";
+
+    // Link text: anything but unescaped brackets, with one level of nested brackets, so that
+    // [![badge](b.svg)](url) and [see [1]](url) are read whole.
+    private const string LinkText = @"(?:\\.|[^\[\]\\]|\[(?:\\.|[^\[\]\\])*\])*";
+
+    // A markdown image: ![alt](destination "optional title").
+    private static readonly Regex MarkdownImagePattern = new(
+        @"!\[[^\]]*\]" + InlineDestination,
+        RegexOptions.CultureInvariant);
+
+    // A markdown link: [text](destination "optional title"), not an image and not escaped.
+    private static readonly Regex MarkdownLinkPattern = new(
+        @"(?<![!\\])\[" + LinkText + @"\]" + InlineDestination,
         RegexOptions.CultureInvariant);
 
     private static readonly Regex MarkdownEscapePattern = new(
@@ -1811,74 +1824,102 @@ public static class MdzArchive
         RegexOptions.CultureInvariant);
 
     private static IReadOnlyList<string> ExtractMarkdownImageReferences(string markdown) =>
-        FindImageReferences(markdown).Select(reference => reference.Target).ToList();
+        FindReferences(markdown).Where(reference => reference.IsImage).Select(reference => reference.Target).ToList();
 
     private static readonly Regex HtmlImagePattern = new(
         @"<img\b[^>]*\ssrc\s*=\s*(?:""(?<dq>[^""]*)""|'(?<sq>[^']*)'|(?<uq>[^\s""'>]+))[^>]*>",
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
+    private static readonly Regex HtmlLinkPattern = new(
+        @"<a\b[^>]*\shref\s*=\s*(?:""(?<dq>[^""]*)""|'(?<sq>[^']*)'|(?<uq>[^\s""'>]+))[^>]*>",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
     /// <summary>
-    /// Finds the images a Markdown document shows: Markdown images (<c>![alt](path "title")</c>)
-    /// and raw HTML <c>&lt;img src&gt;</c> tags, in source order. Image syntax in code (code spans,
-    /// fenced and indented code) isn't counted, nor is Markdown image syntax inside an HTML block,
-    /// where it's raw text; an <c>&lt;img src&gt;</c> inside an HTML block still is.
+    /// Finds the images a Markdown document shows and the links it makes, in source order:
+    /// Markdown images and links (<c>![alt](path "title")</c>, <c>[text](path)</c>), raw HTML
+    /// <c>&lt;img src&gt;</c> and <c>&lt;a href&gt;</c> tags, and the link reference definitions
+    /// that reference-style images and links use. <see cref="MdzReference.IsImage"/> tells the
+    /// images from the links.
     /// </summary>
     /// <remarks>
+    /// <para>Syntax in code (code spans, fenced and indented code) isn't counted, nor is Markdown
+    /// syntax inside an HTML block, where it's raw text; an <c>&lt;img src&gt;</c> or
+    /// <c>&lt;a href&gt;</c> inside an HTML block still is. Autolinks (<c>&lt;https://…&gt;</c>)
+    /// and bare URLs aren't returned.</para>
     /// <para>Targets are returned as written, unresolved and with no filtering by scheme or
     /// existence: resolve each against the document's path, for example with
-    /// <see cref="ResolveLink(string, string, string, IMdzLinkHost?, string, string)"/> and
-    /// <c>use: "embed"</c>. Backslash escapes are removed from Markdown targets; HTML targets are
-    /// returned as they appear in the attribute.</para>
-    /// <para><see cref="MdzImageReference.TargetStart"/> and
-    /// <see cref="MdzImageReference.TargetLength"/> locate the target as written in
-    /// <paramref name="markdown"/> (UTF-16 offsets, inside any <c>&lt;...&gt;</c> or quotes), so a
-    /// caller can rewrite a target in place. Replace from the last reference to the first so that
-    /// earlier offsets stay valid.</para>
-    /// <para>A reference-style image (<c>![alt][id]</c>, <c>![alt][]</c> or <c>![alt]</c>) is
-    /// returned as its link reference definition (<c>[id]: path "title"</c>), with
-    /// <see cref="MdzImageReferenceKind.ReferenceDefinition"/> and the span of the definition's
-    /// destination, once per definition however many images use it. Rewriting that span changes
-    /// every image (and any link) that uses the label. A definition no image uses isn't
+    /// <see cref="ResolveLink(string, string, string, IMdzLinkHost?, string, string)"/>
+    /// (<c>use: "embed"</c> for images). Backslash escapes are removed from Markdown targets; HTML
+    /// targets are returned as they appear in the attribute.</para>
+    /// <para><see cref="MdzReference.TargetStart"/> and <see cref="MdzReference.TargetLength"/>
+    /// locate the target as written in <paramref name="markdown"/> (UTF-16 offsets, inside any
+    /// <c>&lt;...&gt;</c> or quotes), so a caller can rewrite a target in place. Replace from the
+    /// last reference to the first so that earlier offsets stay valid.</para>
+    /// <para>A reference-style image or link (<c>![alt][id]</c>, <c>[text][id]</c>, and the
+    /// collapsed <c>[]</c> and shortcut forms) is returned as its link reference definition
+    /// (<c>[id]: path "title"</c>), with <see cref="MdzReferenceKind.ReferenceDefinition"/> and the
+    /// span of the definition's destination, once per definition however many images and links
+    /// use it. <see cref="MdzReference.IsImage"/> is true when at least one image uses it.
+    /// Rewriting that span changes everything that uses the label. A definition nothing uses isn't
     /// returned.</para>
     /// </remarks>
     /// <param name="markdown">The Markdown text of one document.</param>
-    public static IReadOnlyList<MdzImageReference> FindImageReferences(string markdown)
+    public static IReadOnlyList<MdzReference> FindReferences(string markdown)
     {
         ArgumentNullException.ThrowIfNull(markdown);
         var masked = MarkdownCodeMask.Mask(markdown, RawInHtmlBlockPattern);
-        var references = new List<MdzImageReference>();
+        var references = new List<MdzReference>();
 
-        foreach (Match match in MarkdownImagePattern.Matches(masked))
-        {
-            var group = match.Groups["angle"].Success ? match.Groups["angle"] : match.Groups["bare"];
-            var (start, length) = TrimSpan(masked, group.Index, group.Length);
-            var target = MarkdownEscapePattern.Replace(masked.Substring(start, length), "$1");
-            if (target.Length > 0)
-                references.Add(new MdzImageReference(MdzImageReferenceKind.Markdown, target, start, length));
-        }
+        AddMarkdownTargets(MarkdownImagePattern, isImage: true);
+        AddMarkdownTargets(MarkdownLinkPattern, isImage: false);
 
         // Raw HTML <img src> tags aren't part of the markdown image syntax above,
         // but authors use them for sizing/alignment control markdown can't express.
-        foreach (Match match in HtmlImagePattern.Matches(masked))
-        {
-            var group = match.Groups["dq"].Success ? match.Groups["dq"]
-                : match.Groups["sq"].Success ? match.Groups["sq"]
-                : match.Groups["uq"];
-            var (start, length) = TrimSpan(masked, group.Index, group.Length);
-            if (length > 0)
-                references.Add(new MdzImageReference(MdzImageReferenceKind.Html, masked.Substring(start, length), start, length));
-        }
+        AddHtmlTargets(HtmlImagePattern, isImage: true);
+        AddHtmlTargets(HtmlLinkPattern, isImage: false);
 
-        references.AddRange(FindReferenceDefinitionImages(masked));
+        references.AddRange(FindUsedReferenceDefinitions(masked));
 
         references.Sort((a, b) => a.TargetStart.CompareTo(b.TargetStart));
         return references;
+
+        void AddMarkdownTargets(Regex pattern, bool isImage)
+        {
+            foreach (Match match in pattern.Matches(masked))
+            {
+                var group = match.Groups["angle"].Success ? match.Groups["angle"] : match.Groups["bare"];
+                var (start, length) = TrimSpan(masked, group.Index, group.Length);
+                var target = MarkdownEscapePattern.Replace(masked.Substring(start, length), "$1");
+                if (target.Length > 0)
+                    references.Add(new MdzReference(MdzReferenceKind.Markdown, isImage, target, start, length));
+            }
+        }
+
+        void AddHtmlTargets(Regex pattern, bool isImage)
+        {
+            foreach (Match match in pattern.Matches(masked))
+            {
+                var group = match.Groups["dq"].Success ? match.Groups["dq"]
+                    : match.Groups["sq"].Success ? match.Groups["sq"]
+                    : match.Groups["uq"];
+                var (start, length) = TrimSpan(masked, group.Index, group.Length);
+                if (length > 0)
+                    references.Add(new MdzReference(MdzReferenceKind.Html, isImage, masked.Substring(start, length), start, length));
+            }
+        }
     }
 
     // A reference-style image: ![alt][label], ![alt][] (collapsed) or ![alt] (shortcut), not
     // followed by "(" (an inline image) or, for the shortcut form, by "[" (CommonMark §6.3, §4.7).
     private static readonly Regex ReferenceImagePattern = new(
         @"!\[(?<alt>(?:\\.|[^\]\\])*)\](?:\[(?<label>(?:\\.|[^\]\[\\])*)\]|(?![\[(]))",
+        RegexOptions.CultureInvariant);
+
+    // A reference-style link: [text][label], [text][] or [text], not an image, not escaped and not
+    // the second half of [text][label]. A shortcut followed by "(" is an inline link, and by ":" a
+    // definition.
+    private static readonly Regex ReferenceLinkPattern = new(
+        @"(?<![!\\\]])\[(?<text>" + LinkText + @")\](?:\[(?<label>(?:\\.|[^\]\[\\])*)\]|(?![\[(:]))",
         RegexOptions.CultureInvariant);
 
     // A link reference definition: [label]: destination "optional title", on its own lines, indented
@@ -1897,18 +1938,20 @@ public static class MdzArchive
         @"^(?:[ \t]*|[ ]{0,3}#{1,6}(?:[ \t].*)?|[ ]{0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,}))\r?$",
         RegexOptions.CultureInvariant);
 
-    // Markdown image syntax and definitions inside an HTML block are raw HTML text.
+    // Markdown images, links and definitions inside an HTML block are raw HTML text.
     private static readonly Regex RawInHtmlBlockPattern = new(
-        MarkdownImagePattern + "|" + ReferenceImagePattern + "|" + ReferenceDefinitionPattern,
+        MarkdownImagePattern + "|" + MarkdownLinkPattern + "|" + ReferenceImagePattern + "|"
+        + ReferenceLinkPattern + "|" + ReferenceDefinitionPattern,
         RegexOptions.CultureInvariant | RegexOptions.Multiline);
 
     /// <summary>
-    /// The destinations of link reference definitions that a reference-style image uses, once per
-    /// definition. The first definition of a label wins; footnote labels (<c>[^1]</c>) are skipped.
+    /// The destinations of link reference definitions that a reference-style image or link uses,
+    /// once per definition. The first definition of a label wins; footnote labels (<c>[^1]</c>)
+    /// are skipped.
     /// </summary>
-    private static IEnumerable<MdzImageReference> FindReferenceDefinitionImages(string masked)
+    private static IEnumerable<MdzReference> FindUsedReferenceDefinitions(string masked)
     {
-        var definitions = new Dictionary<string, MdzImageReference>(StringComparer.Ordinal);
+        var definitions = new Dictionary<string, MdzReference>(StringComparer.Ordinal);
         var lastDefinitionEnd = -1;
         foreach (Match match in ReferenceDefinitionPattern.Matches(masked))
         {
@@ -1936,22 +1979,29 @@ public static class MdzArchive
             var group = match.Groups["angle"].Success ? match.Groups["angle"] : match.Groups["bare"];
             var (start, length) = TrimSpan(masked, group.Index, group.Length);
             var target = MarkdownEscapePattern.Replace(masked.Substring(start, length), "$1");
-            definitions[key] = new MdzImageReference(MdzImageReferenceKind.ReferenceDefinition, target, start, length);
+            definitions[key] = new MdzReference(MdzReferenceKind.ReferenceDefinition, false, target, start, length);
         }
 
         if (definitions.Count == 0)
             yield break;
 
-        var used = new HashSet<string>(StringComparer.Ordinal);
+        // For each used label: whether an image uses it.
+        var used = new Dictionary<string, bool>(StringComparer.Ordinal);
         foreach (Match match in ReferenceImagePattern.Matches(masked))
+            used[UsedLabel(match, "alt")] = true;
+        foreach (Match match in ReferenceLinkPattern.Matches(masked))
+            used.TryAdd(UsedLabel(match, "text"), false);
+
+        foreach (var (key, isImage) in used)
         {
-            var label = match.Groups["label"].Success && match.Groups["label"].Value.Length > 0
-                ? match.Groups["label"].Value
-                : match.Groups["alt"].Value;
-            var key = NormaliseReferenceLabel(label);
-            if (used.Add(key) && definitions.TryGetValue(key, out var definition) && definition.Target.Length > 0)
-                yield return definition;
+            if (definitions.TryGetValue(key, out var definition) && definition.Target.Length > 0)
+                yield return definition with { IsImage = isImage };
         }
+
+        static string UsedLabel(Match match, string textGroup) =>
+            NormaliseReferenceLabel(match.Groups["label"].Success && match.Groups["label"].Value.Length > 0
+                ? match.Groups["label"].Value
+                : match.Groups[textGroup].Value);
     }
 
     // Labels match case-insensitively with runs of whitespace collapsed (CommonMark §4.7).
@@ -2494,29 +2544,32 @@ public sealed record PathTreeNode(
 /// <summary>
 /// One local file write to apply to an archive path.
 /// </summary>
-/// <summary>How an image reference is written: Markdown image syntax, an HTML <c>&lt;img&gt;</c> tag, or a reference definition.</summary>
-public enum MdzImageReferenceKind
+/// <summary>How a reference is written: Markdown syntax, an HTML tag, or a reference definition.</summary>
+public enum MdzReferenceKind
 {
-    /// <summary>A Markdown image: <c>![alt](path)</c>.</summary>
+    /// <summary>A Markdown image or link: <c>![alt](path)</c> or <c>[text](path)</c>.</summary>
     Markdown,
 
-    /// <summary>A raw HTML image: <c>&lt;img src="path"&gt;</c>.</summary>
+    /// <summary>A raw HTML image or link: <c>&lt;img src="path"&gt;</c> or <c>&lt;a href="path"&gt;</c>.</summary>
     Html,
 
     /// <summary>
-    /// The link reference definition (<c>[id]: path</c>) that a reference-style image
-    /// (<c>![alt][id]</c>) uses; the target and span are the definition's destination.
+    /// The link reference definition (<c>[id]: path</c>) that a reference-style image or link
+    /// (<c>![alt][id]</c>, <c>[text][id]</c>) uses; the target and span are the definition's
+    /// destination.
     /// </summary>
     ReferenceDefinition,
 }
 
-/// <summary>An image a Markdown document shows, as found by <see cref="MdzArchive.FindImageReferences"/>.</summary>
-/// <param name="Kind">Markdown image syntax, an HTML <c>&lt;img&gt;</c> tag, or the reference definition a reference-style image uses.</param>
+/// <summary>An image a Markdown document shows or a link it makes, as found by <see cref="MdzArchive.FindReferences"/>.</summary>
+/// <param name="Kind">Markdown syntax, an HTML tag, or the reference definition a reference-style image or link uses.</param>
+/// <param name="IsImage">True for an image; false for a link. A definition is an image when at least one image uses it.</param>
 /// <param name="Target">The target, unresolved, with Markdown backslash escapes removed.</param>
 /// <param name="TargetStart">UTF-16 offset in the Markdown of the target as written.</param>
 /// <param name="TargetLength">Length of the target as written.</param>
-public sealed record MdzImageReference(
-    MdzImageReferenceKind Kind,
+public sealed record MdzReference(
+    MdzReferenceKind Kind,
+    bool IsImage,
     string Target,
     int TargetStart,
     int TargetLength);

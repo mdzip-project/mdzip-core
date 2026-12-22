@@ -3,13 +3,20 @@ using MDZip.Core;
 namespace MDZip.Core.Tests;
 
 /// <summary>
-/// Image references ignore code examples (mdzip-core#6). Cases follow core-js's
+/// <see cref="MdzArchive.FindReferences"/>: images and links. Image references ignore code
+/// examples (mdzip-core#6). Cases follow core-js's
 /// tests/image-code.test.mjs (core-js 2.1.2, #8 and #11), so both libraries agree.
 /// </summary>
-public class ImageReferenceTests
+public class ReferenceTests
 {
     private static string[] Targets(string markdown) =>
-        MdzArchive.FindImageReferences(markdown).Select(reference => reference.Target).ToArray();
+        Images(markdown).Select(reference => reference.Target).ToArray();
+
+    private static MdzReference[] Images(string markdown) =>
+        MdzArchive.FindReferences(markdown).Where(reference => reference.IsImage).ToArray();
+
+    private static MdzReference[] Links(string markdown) =>
+        MdzArchive.FindReferences(markdown).Where(reference => !reference.IsImage).ToArray();
 
     [Fact]
     public void IgnoresCodeExamples_AndKeepsRealImages()
@@ -102,12 +109,12 @@ public class ImageReferenceTests
     {
         var markdown = "<img src=\"a.png\" width=\"420\">\n\n![b](< b b.png > \"Title\")\n\n![c](photo\\(1\\).png)\n\n`![x](x.png)`";
 
-        var references = MdzArchive.FindImageReferences(markdown);
+        var references = MdzArchive.FindReferences(markdown);
 
         Assert.Equal(3, references.Count);
-        Assert.Equal(MdzImageReferenceKind.Html, references[0].Kind);
+        Assert.Equal(MdzReferenceKind.Html, references[0].Kind);
         Assert.Equal("a.png", markdown.Substring(references[0].TargetStart, references[0].TargetLength));
-        Assert.Equal(MdzImageReferenceKind.Markdown, references[1].Kind);
+        Assert.Equal(MdzReferenceKind.Markdown, references[1].Kind);
         Assert.Equal("b b.png", references[1].Target);
         Assert.Equal("b b.png", markdown.Substring(references[1].TargetStart, references[1].TargetLength));
         Assert.Equal("photo(1).png", references[2].Target);
@@ -120,7 +127,7 @@ public class ImageReferenceTests
         var markdown = "# Post — ✅\n\n<p align=\"center\"><img src=\"images/tile.png\" alt=\"Tile\" width=\"420\" height=\"180\"></p>\n\n![Shot](images/shot.png \"A shot\")\n";
 
         var rewritten = markdown;
-        foreach (var reference in MdzArchive.FindImageReferences(markdown).Reverse())
+        foreach (var reference in MdzArchive.FindReferences(markdown).Reverse())
         {
             rewritten = rewritten[..reference.TargetStart]
                 + "https://example.test/" + reference.Target
@@ -149,9 +156,9 @@ public class ImageReferenceTests
             "  'Title on the next line'",
             "[unused]: images/unused.png");
 
-        var references = MdzArchive.FindImageReferences(markdown);
+        var references = Images(markdown);
 
-        Assert.All(references, reference => Assert.Equal(MdzImageReferenceKind.ReferenceDefinition, reference.Kind));
+        Assert.All(references, reference => Assert.Equal(MdzReferenceKind.ReferenceDefinition, reference.Kind));
         Assert.Equal(["images/shot.png", "images/my photo.png", "images/short(1).png"], references.Select(r => r.Target));
         Assert.Equal(
             ["images/shot.png", "images/my photo.png", "images/short\\(1\\).png"],
@@ -198,7 +205,7 @@ public class ImageReferenceTests
     {
         var markdown = "![One][logo] ![Two][logo]\n\n[logo]: images/logo.png\n";
 
-        var reference = Assert.Single(MdzArchive.FindImageReferences(markdown));
+        var reference = Assert.Single(MdzArchive.FindReferences(markdown));
         var rewritten = markdown[..reference.TargetStart] + "https://example.test/logo.png"
             + markdown[(reference.TargetStart + reference.TargetLength)..];
 
@@ -221,6 +228,81 @@ public class ImageReferenceTests
 
             Assert.Equal(["images/logo.png"], result.ReferencedAssetPaths);
             Assert.Empty(result.OrphanedAssetPaths);
+        }
+        finally
+        {
+            File.Delete(archivePath);
+        }
+    }
+
+    [Fact]
+    public void Links_AreReturned_AndToldApartFromImages()
+    {
+        var markdown = string.Join("\n",
+            "See [the notes](notes.md \"Notes\") and [chapter 2](<chapters/two part.md#start>).",
+            "[![Badge](images/badge.svg)](https://example.test/ci)",
+            "<a href=\"appendix.md\">Appendix</a> and [glossary][gl].",
+            "\\[not a link](escaped.md) and ![image](images/pic.png)",
+            "",
+            "[gl]: glossary.md");
+
+        var links = Links(markdown);
+        var images = Images(markdown);
+
+        Assert.Equal(
+            ["notes.md", "chapters/two part.md#start", "https://example.test/ci", "appendix.md", "glossary.md"],
+            links.Select(r => r.Target));
+        Assert.Equal(
+            [MdzReferenceKind.Markdown, MdzReferenceKind.Markdown, MdzReferenceKind.Markdown, MdzReferenceKind.Html, MdzReferenceKind.ReferenceDefinition],
+            links.Select(r => r.Kind));
+        Assert.Equal(["images/badge.svg", "images/pic.png"], images.Select(r => r.Target));
+        Assert.Equal("chapters/two part.md#start",
+            markdown.Substring(links[1].TargetStart, links[1].TargetLength));
+    }
+
+    [Theory]
+    // Code and HTML blocks hide links as they hide images.
+    [InlineData("`[a](code.md)`")]
+    [InlineData("```\n[a](fenced.md)\n```")]
+    [InlineData("<div>\n[a](html.md)\n</div>")]
+    // A definition line is not a shortcut link to itself.
+    [InlineData("[x]: lonely.md")]
+    // A shortcut with no definition, such as a task list box.
+    [InlineData("- [x] done\n- [ ] to do")]
+    public void NotALink(string markdown)
+    {
+        Assert.Empty(Links(markdown));
+    }
+
+    [Fact]
+    public void DefinitionUsedByAnImageAndALink_IsReturnedOnce_AsAnImage()
+    {
+        var markdown = "![Logo][logo] and [the logo][logo]\n\n[logo]: images/logo.png\n[other]: other.md\n";
+
+        var reference = Assert.Single(MdzArchive.FindReferences(markdown));
+
+        Assert.Equal(MdzReferenceKind.ReferenceDefinition, reference.Kind);
+        Assert.True(reference.IsImage);
+        Assert.Equal("images/logo.png", reference.Target);
+    }
+
+    [Fact]
+    public void FindOrphanedAssets_DoesNotCountLinksToImages()
+    {
+        var archivePath = TestFixtureHelper.CreateTempArchive(new Dictionary<string, string>
+        {
+            ["manifest.json"] = """{ "spec": { "version": "1.2.0" }, "entryPoint": "index.md" }""",
+            ["index.md"] = "[Download the picture](images/big.png)\n",
+            ["images/big.png"] = "1",
+        });
+
+        try
+        {
+            var result = MdzArchive.FindOrphanedAssets(archivePath);
+
+            Assert.Empty(result.ReferencedAssetPaths);
+            Assert.Equal(["images/big.png"], result.OrphanedAssetPaths);
+            Assert.Empty(result.UnresolvedReferences);
         }
         finally
         {
