@@ -8,6 +8,15 @@
   `Target` and the target's position as written (`TargetStart`, `TargetLength`), so a caller can
   rewrite targets in place. It's the scanner `FindOrphanedAssets` uses. Reference-style images
   (`![alt][id]`) aren't included yet.
+- `Validate` warns about each image a Markdown document uses that isn't in the archive
+  (mdzip-core#4), for example `index.md uses image "images/gone.png", which is not in the
+  archive.`, with a "Did you mean …?" suggestion when only the letter case differs. Once per image
+  per document; web, `data:` and outside-the-archive images aren't checked, nor are images in code
+  examples. A warning, not an error: the spec doesn't make a broken image non-conforming. The text
+  is the same as core-js's.
+- `Validate(archivePath, MdzValidateOptions)`: `CheckImages = false` skips the image check, which
+  reads every Markdown file. `OpenWorkspace` skips it, as in core-js, so its validation is
+  unchanged.
 
 ### Fixed
 - `FindOrphanedAssets` (and `OpenWorkspace`'s orphaned-asset analysis) no longer counts image
