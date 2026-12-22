@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+### Added
+- `MdzArchive.FindImageReferences(markdown)`: the images a Markdown document shows, as
+  `MdzImageReference` records in source order, each with its `Kind` (`Markdown` or `Html`), its
+  `Target` and the target's position as written (`TargetStart`, `TargetLength`), so a caller can
+  rewrite targets in place. It's the scanner `FindOrphanedAssets` uses. Reference-style images
+  (`![alt][id]`) aren't included yet.
+
+### Fixed
+- `FindOrphanedAssets` (and `OpenWorkspace`'s orphaned-asset analysis) no longer counts image
+  syntax inside code as an image (mdzip-core#6). Code spans, fenced code (backticks or tildes)
+  and indented code are skipped, so an image shown only in a code example is reported as orphaned,
+  and a missing path in a code example is no longer reported as not found. Markdown image syntax
+  inside an HTML block is raw HTML and is skipped too, while an `<img src>` there still counts,
+  as CommonMark and GitHub render them. This matches core-js 2.1.2 and 2.2.1.
+
 ## [2.2.1] - 2026-12-20
 
 ### Fixed
