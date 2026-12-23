@@ -57,6 +57,11 @@
   ending in `/` (`docs/`, the form `UpdateFiles` takes in `removals`) and sizes 0. Folders that
   only appear in file paths aren't listed. `List` still lists files only. Code that treats every
   `ListDetailed` row as a file should skip `IsDirectory` rows.
+- `ReadText` throws `InvalidDataException` when an entry isn't valid UTF-8 (spec §7.1;
+  mdzip-core#7 audit, G3), instead of returning the text with U+FFFD in place of the bad bytes.
+  `OpenWorkspace` and `FindOrphanedAssets`, which read documents with it, throw too. `ReadBytes`
+  still returns the bytes for a caller that wants to decode them another way. A leading BOM is
+  still dropped. `Validate`'s image check skips a document it can't decode.
 
 ### Fixed
 - Editing an archive no longer drops its folder entries (`name/`), which spec §14.1 says an editor

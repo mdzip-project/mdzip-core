@@ -73,7 +73,7 @@ Read:
 - `ResolveEntryPoint(archivePath)` → the main document's path, or `null`; `ResolveEntryPointStrict(archivePath)` throws with the reason instead
 - `ResolveMode(archivePath)` → `"document"` or `"project"`
 - `ReadManifest(archivePath)`
-- `ReadText(archivePath, entryPath)`, `ReadBytes(...)`, `ReadBase64(...)`, `ReadDataUri(archivePath, entryPath, fallbackMime = null)`
+- `ReadText(archivePath, entryPath)` (throws `InvalidDataException` if the entry isn't valid UTF-8), `ReadBytes(...)`, `ReadBase64(...)`, `ReadDataUri(archivePath, entryPath, fallbackMime = null)`
 - `List(archivePath)` (files), `ListDetailed(archivePath)` (files and stored folder entries, `IsDirectory` set, paths ending in `/`), `ListSpecialFiles(archivePath)`, `BuildPathTree(...)`
 - `HasEntry(archivePath, entryPath)`, `FindEntry(...)`, `FindCaseOnlyMatch(...)`
 - `ResolveLink(archivePath, document, link, host = null, archiveHostPath = "archive.mdz", use = "navigate")` (see below)

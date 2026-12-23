@@ -1233,8 +1233,11 @@ public sealed class MdzArchive : IDisposable
     }
 
     /// <summary>
-    /// Reads UTF-8 text content from an archive entry.
+    /// Reads an entry's text, decoded as UTF-8 (§7.1). A leading BOM is dropped.
     /// </summary>
+    /// <exception cref="InvalidDataException">The entry's bytes are not valid UTF-8. The text is
+    /// never returned with replacement characters in place of bad bytes; read it with
+    /// <see cref="ReadBytes(string, string)"/> to decode it some other way.</exception>
     public static string ReadText(string archivePath, string archiveEntryPath)
     {
         using var archive = Open(archivePath);
@@ -1427,6 +1430,7 @@ public sealed class MdzArchive : IDisposable
     /// <summary>
     /// Opens an archive as a normalized workspace model.
     /// </summary>
+    /// <exception cref="InvalidDataException">A Markdown document is not valid UTF-8 (see <see cref="ReadText(string, string)"/>).</exception>
     public static MdzWorkspace OpenWorkspace(string archivePath, MdzOpenWorkspaceOptions? options = null)
     {
         using var archive = Open(archivePath);
@@ -1967,7 +1971,6 @@ public sealed class MdzArchive : IDisposable
         return memory.ToArray();
     }
 
-    /// <summary>An entry's UTF-8 text (a leading BOM is dropped), checked as <see cref="CopyEntryData"/> describes.</summary>
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
     /// <summary>
@@ -1987,11 +1990,25 @@ public sealed class MdzArchive : IDisposable
         }
     }
 
+    /// <summary>
+    /// An entry's UTF-8 text (a leading BOM is dropped), checked as <see cref="CopyEntryData"/>
+    /// describes. Bytes that aren't valid UTF-8 throw <see cref="InvalidDataException"/>.
+    /// </summary>
     private static string ReadEntryText(ZipArchiveEntry entry)
     {
-        using var reader = new StreamReader(new MemoryStream(ReadEntryBytes(entry)), Encoding.UTF8);
-        return reader.ReadToEnd();
+        var bytes = ReadEntryBytes(entry);
+        var start = bytes.AsSpan().StartsWith(Utf8Bom) ? Utf8Bom.Length : 0;
+        try
+        {
+            return StrictUtf8.GetString(bytes, start, bytes.Length - start);
+        }
+        catch (DecoderFallbackException)
+        {
+            throw new InvalidDataException($"'{EntryPath(entry)}' is not valid UTF-8 (§7.1).");
+        }
     }
+
+    private static readonly byte[] Utf8Bom = [0xEF, 0xBB, 0xBF];
 
     /// <summary>CRC-32 (ISO-HDLC, as ZIP uses), so reads can be verified without another package.</summary>
     private static class Crc32

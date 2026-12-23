@@ -275,4 +275,48 @@ public class BaselineContractTests
             File.Delete(archive);
         }
     }
+
+    [Fact]
+    public void TextThatIsNotUtf8_Throws()
+    {
+        var archive = Archive(zip =>
+        {
+            Write(zip, "manifest.json", """{ "spec": { "version": "1.2.0" }, "entryPoint": "index.md" }""");
+            Write(zip, "index.md", [.. Encoding.UTF8.GetBytes("# Caf"), 0xE9, .. Encoding.UTF8.GetBytes("\n")]); // Latin-1 é
+        });
+        try
+        {
+            var ex = Assert.Throws<InvalidDataException>(() => MdzArchive.ReadText(archive, "index.md"));
+            Assert.Contains("index.md", ex.Message);
+            Assert.Contains("UTF-8", ex.Message);
+
+            using (var open = MdzArchive.Open(archive))
+                Assert.Throws<InvalidDataException>(() => open.ReadText("index.md"));
+
+            // The bytes are still there to decode some other way. OpenWorkspace reads every document, so it throws too.
+            Assert.Equal(0xE9, MdzArchive.ReadBytes(archive, "index.md")[5]);
+            Assert.Throws<InvalidDataException>(() => MdzArchive.OpenWorkspace(archive));
+
+            // The image check skips a document it can't read rather than failing the whole validation.
+            Assert.True(MdzArchive.Validate(archive).IsValid);
+        }
+        finally
+        {
+            File.Delete(archive);
+        }
+    }
+
+    [Fact]
+    public void TextWithBom_ReadsWithoutIt()
+    {
+        var archive = Archive(zip => Write(zip, "index.md", [0xEF, 0xBB, 0xBF, .. Encoding.UTF8.GetBytes("# Café\n")]));
+        try
+        {
+            Assert.Equal("# Café\n", MdzArchive.ReadText(archive, "index.md"));
+        }
+        finally
+        {
+            File.Delete(archive);
+        }
+    }
 }
