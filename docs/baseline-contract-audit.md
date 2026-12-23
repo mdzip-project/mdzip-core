@@ -11,7 +11,7 @@ Audit for [mdzip-core#7](https://github.com/mdzip-project/mdzip-core/issues/7): 
 | ID | Status | Gaps |
 |---|---|---|
 | R1 Open/read | Met | — |
-| R2 Inspect | **Gap (open)** | `ReadText` turns invalid UTF-8 into U+FFFD without saying so (G3). Folder entries couldn't be listed (G2, fixed). |
+| R2 Inspect | Met (G2, G3 fixed) | Folder entries couldn't be listed (G2). `ReadText` turned invalid UTF-8 into U+FFFD without saying so (G3). |
 | R3 Resolve links | Met | — |
 | R4 Validate | Met (G4 fixed) | A manifest that wasn't valid UTF-8 passed validation; spec §6.4 says it MUST be `ERR_MANIFEST_INVALID`. |
 | R5 Create | Met | — |
@@ -32,7 +32,7 @@ Audit for [mdzip-core#7](https://github.com/mdzip-project/mdzip-core/issues/7): 
 
 - Enumerate stored paths: `ListDetailed` lists files and stored folder entries, telling them apart with `ArchiveEntry.IsDirectory` (G2); `List` lists files only; `BuildPathTree` infers folders from file paths (`BaselineContractTests.ListDetailed_IncludesFolderEntries_AndListDoesNot`).
 - Exact case/NFC lookup: `HasEntry`, `FindEntry` (files and stored folder entries); `FindCaseOnlyMatch` only suggests, never opens. Tests: `ReadInspectParityTests.HasEntry_AndFindEntry_AreCaseSensitiveWithDirectoryFallback`, `Spec12FixtureTests` (`path-matching-cases`).
-- Read bytes and UTF-8 text: `ReadBytes`, `ReadText`. A missing entry is `FileNotFoundException` (`ERR_NOT_FOUND`); a folder is rejected (`ReadInspectParityTests.ReadText_RejectsDirectoriesAndMissingEntries`). **Invalid UTF-8: see G3.**
+- Read bytes and UTF-8 text: `ReadBytes`, `ReadText`. A missing entry is `FileNotFoundException` (`ERR_NOT_FOUND`); a folder is rejected (`ReadInspectParityTests.ReadText_RejectsDirectoriesAndMissingEntries`). Invalid UTF-8 is `InvalidDataException` (G3; `BaselineContractTests.TextThatIsNotUtf8_Throws`).
 - Manifest, entry point, mode: `ReadManifest` (unknown fields in `Manifest.AdditionalFields`), `ResolveEntryPoint` / `ResolveEntryPointStrict`, `ResolveMode`. Tests: `Spec12FixtureTests` (`manifest-cases`), `EntryPointFixtureTests`.
 
 ### R3 Resolve an archive link
@@ -87,11 +87,13 @@ Fixed: every rewrite copies folder entries unchanged (path, timestamp, attribute
 
 Fixed: `ListDetailed` includes stored folder entries with `IsDirectory = true`, their stored path ending in `/` (the form `removals` takes) and sizes 0. `List` still lists files only. Callers that treat every `ListDetailed` row as a file need to skip `IsDirectory` rows; inside the library, `FindOrphanedAssets` and `OpenWorkspace` already did.
 
-### G3 — `ReadText` replaces invalid UTF-8 silently (R2)
+### G3 — `ReadText` replaces invalid UTF-8 silently (R2) — fixed
 
 `ReadText` decodes with replacement, so invalid bytes come back as U+FFFD with no error. R2 asks for a documented failure. Spec §7.1 says Markdown MUST be UTF-8; it doesn't say what a reader does with a file that isn't. Python's `read_text` raises; core-js also replaces.
 
 Fix (behaviour choice): either throw (a new code, or `ERR_ZIP_INVALID`-style message) or keep replacing and document it. Throwing is stricter; replacing keeps viewers showing a slightly broken file.
+
+Fixed by throwing: `ReadText` decodes strictly and throws `InvalidDataException` naming the entry. The spec has no error code for this, so none is invented. `OpenWorkspace` and `FindOrphanedAssets` throw too; `ReadBytes` still returns the bytes; a BOM is still dropped. `Validate`'s image check skips a document it can't decode. core-js still replaces, which is a difference between the cores until it changes too.
 
 ### G4 — A manifest that isn't valid UTF-8 passes validation (R4, spec §6.4) — fixed
 
