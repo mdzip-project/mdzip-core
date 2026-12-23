@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-22
+
 ### Added
 - Open an archive once (mdzip-core#11): `MdzArchive.Open(path)`, `Open(bytes)` and
   `Open(stream, leaveOpen = false)` return a disposable `MdzArchive` with the read and check

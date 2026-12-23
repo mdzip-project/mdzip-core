@@ -127,7 +127,7 @@ Percent-encoding in `src` (`my%20photo.png`) is decoded for you. `Kind` is one o
 
 ## Spec 1.2 behaviour
 
-Version 2.2.1 implements MDZip spec [1.2.2](https://github.com/mdzip-project/mdzip-spec/releases/tag/v1.2.2) (2.0.0 implemented 1.2.0; the format is the same) and runs its shared fixtures (`tests/mdzip-core.Tests/Fixtures`, synced with `mdzip-spec/tools/sync-fixtures.mjs --ref v1.2.2`). Things to know when upgrading from 1.x:
+Version 2.3.0 implements MDZip spec [1.2.2](https://github.com/mdzip-project/mdzip-spec/releases/tag/v1.2.2) (2.0.0 implemented 1.2.0; the format is the same) and runs its shared fixtures (`tests/mdzip-core.Tests/Fixtures`, synced with `mdzip-spec/tools/sync-fixtures.mjs --ref v1.2.2`). Things to know when upgrading from 1.x:
 
 - **Paths are case-sensitive** after Unicode NFC normalization (§5.4.1): `Index.md` no longer finds `index.md`. `MdzArchive.FindCaseOnlyMatch` suggests the near match after a failed lookup.
 - **Every read checks the container first**: encrypted entries (`ERR_ZIP_ENCRYPTED`), compression methods other than stored/DEFLATE (`ERR_ZIP_INVALID`), two entries equal after NFC (`ERR_DUPLICATE_PATH`) and a file that is also a directory (`ERR_PATH_CONFLICT`) throw.

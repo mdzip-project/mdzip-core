@@ -2,7 +2,7 @@
 
 Audit for [mdzip-core#7](https://github.com/mdzip-project/mdzip-core/issues/7): the required operations R1–R7 of the [core library contract](https://github.com/mdzip-project/.github/blob/main/docs/core-contract.md) (draft 0.1), mapped to MDZip.Core's public API.
 
-- Audited: `main` at `7fef243` (2026-12-22), after #14–#20. Not released; NuGet is at 2.2.1.
+- Audited: `main` at `7fef243` (2026-12-22), after #14–#20. Not released then; the audit's fixes (G1–G4) shipped in 2.3.0.
 - Evidence: the public API, and tests that run through it. The spec fixtures (v1.2.2, synced into `tests/mdzip-core.Tests/Fixtures/`) run in `Spec12FixtureTests`, `ResourceLimitFixtureTests`, `FixtureArchiveTests`, `EntryPointFixtureTests` and `PathValidationFixtureTests`.
 - Not yet possible: the shared baseline fixtures and adapters of [mdzip-spec#9](https://github.com/mdzip-project/mdzip-spec/issues/9) don't exist. The contract says a source audit alone isn't acceptance evidence, so this is the mapping (acceptance step 1), not acceptance.
 
